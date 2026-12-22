@@ -1,0 +1,61 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="dark">
+<title>Twitch Multiview</title>
+<link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'><path fill='%23ffb938' d='M1 2h6v5H1zM9 2h6v5H9zM1 9h6v5H1zM9 9h6v5H9z'/></svg>">
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<svg hidden>
+  <symbol id="i-left" viewBox="0 0 16 16"><path d="M10 3 5 8l5 5"/></symbol>
+  <symbol id="i-right" viewBox="0 0 16 16"><path d="m6 3 5 5-5 5"/></symbol>
+  <symbol id="i-refresh" viewBox="0 0 16 16"><path d="M13 8a5 5 0 1 1-1.5-3.6M13 2v3h-3"/></symbol>
+  <symbol id="i-close" viewBox="0 0 16 16"><path d="m4 4 8 8M12 4l-8 8"/></symbol>
+  <symbol id="i-grip" viewBox="0 0 16 16"><path d="M6 4h.01M10 4h.01M6 8h.01M10 8h.01M6 12h.01M10 12h.01"/></symbol>
+  <symbol id="i-focus" viewBox="0 0 16 16"><path d="M9.5 2.5h4v4M6.5 13.5h-4v-4M13.5 2.5 9 7M2.5 13.5 7 9"/></symbol>
+  <symbol id="i-sound" viewBox="0 0 16 16"><path d="M2.5 6v4H5l3.5 3V3L5 6zM11 6a3 3 0 0 1 0 4M12.8 4a6 6 0 0 1 0 8"/></symbol>
+  <symbol id="i-muted" viewBox="0 0 16 16"><path d="M2.5 6v4H5l3.5 3V3L5 6zM11 6.5l3 3M14 6.5l-3 3"/></symbol>
+</svg>
+
+<div id="app">
+  <aside id="channels" class="side" aria-label="Channels">
+    <header>
+      <h1>Channels</h1>
+      <span id="count" class="count"></span>
+      <button class="icon" id="refresh" title="Check live status now" aria-label="Check live status now"><svg><use href="#i-refresh"/></svg></button>
+      <button class="icon toggle" data-side="channels" aria-controls="channels"><svg><use href="#i-left"/></svg></button>
+    </header>
+    <div class="body">
+      <form id="add">
+        <input id="name" aria-label="Channel name or Twitch link" placeholder="Channel name or link" autocomplete="off" autocapitalize="off" spellcheck="false">
+        <button type="submit">Add</button>
+      </form>
+      <p id="add-error" role="alert" hidden></p>
+      <ul id="list"></ul>
+      <p id="list-empty">Add a channel to start your list.</p>
+    </div>
+  </aside>
+
+  <main id="stage" aria-label="Streams">
+    <div id="notice" role="alert" hidden></div>
+    <div id="grid"></div>
+    <div id="stage-empty"><strong>Nothing playing</strong><span>Click a channel to watch it. You can watch up to 9 at once.</span></div>
+  </main>
+
+  <aside id="chat" class="side" aria-label="Chat">
+    <header>
+      <button class="icon toggle" data-side="chat" aria-controls="chat"><svg><use href="#i-right"/></svg></button>
+      <select id="chat-select" aria-label="Chat channel"></select>
+    </header>
+    <div class="body" id="chat-body"><p id="chat-empty">Chat appears here once you add a channel.</p></div>
+  </aside>
+</div>
+<div id="toast" role="status" hidden><span></span><button type="button">Undo</button></div>
+
+<script src="https://player.twitch.tv/js/embed/v1.js"></script>
+<script src="app.js"></script>
+</body>
+</html>
