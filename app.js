@@ -162,6 +162,22 @@ function setAudio(name) {
   render();
 }
 
+// Clicking a window: hear it and show its chat.
+function selectWindow(name) {
+  if (audio !== name || state.chat !== name) setAudio(name);
+}
+
+// Two windows trade places. The list follows; channels that aren't playing keep their spot.
+function swapWindows(a, b) {
+  const i = state.channels.indexOf(a), j = state.channels.indexOf(b);
+  if (i < 0 || j < 0) return;
+  state.channels[i] = b;
+  state.channels[j] = a;
+  if (state.focus === a) state.focus = b;
+  else if (state.focus === b) state.focus = a;
+  render();
+}
+
 /* ---------- Rendering ---------- */
 
 function render() {
@@ -322,11 +338,82 @@ function makeTile(name) {
     iconButton('refresh', `Reload ${name}`, () => startPlayer(name)),
     iconButton('close', `Close ${name}`, () => toggleWatching(name)));
   box.append(bar, video);
+  bar.title = 'Click to listen, drag to swap places';
+  enableWindowDrag(name, box, bar);
   tiles.set(name, { el: box, video, sound, focus, player: null, ready: false, setAt: 0 });
   $('grid').append(box);
   layout();                        // the player needs its real size before it starts
   startPlayer(name);
 }
+
+// Pointer events cover mouse and touch.
+function enableWindowDrag(name, box, bar) {
+  let start = null, moving = false, target = null;
+  const setTarget = (next) => {
+    if (target === next) return;
+    tiles.get(target)?.el.classList.remove('drop');
+    tiles.get(next)?.el.classList.add('drop');
+    target = next;
+  };
+  const finish = () => {
+    setTarget(null);
+    start = null;
+    moving = false;
+    box.style.transform = '';
+    box.classList.remove('moving');
+    $('grid').classList.remove('busy');
+    removeEventListener('keydown', onKey);
+  };
+  const onKey = (e) => { if (e.key === 'Escape') finish(); };
+
+  bar.addEventListener('pointerdown', (e) => {
+    if (start || e.button !== 0 || e.target.closest('button')) return;
+    start = { x: e.clientX, y: e.clientY, id: e.pointerId };
+    bar.setPointerCapture(e.pointerId);
+    addEventListener('keydown', onKey);
+  });
+  bar.addEventListener('pointermove', (e) => {
+    if (e.pointerId !== start?.id) return;
+    const dx = e.clientX - start.x, dy = e.clientY - start.y;
+    if (!moving) {
+      if (Math.hypot(dx, dy) < 6) return;
+      moving = true;
+      box.classList.add('moving');
+      $('grid').classList.add('busy');
+    }
+    box.style.transform = `translate(${dx}px, ${dy}px)`;
+    const under = state.active.find((c) => {
+      if (c === name) return false;
+      const b = tiles.get(c).el.getBoundingClientRect();
+      return e.clientX >= b.left && e.clientX <= b.right && e.clientY >= b.top && e.clientY <= b.bottom;
+    });
+    setTarget(under || null);
+  });
+  bar.addEventListener('pointerup', (e) => {
+    if (e.pointerId !== start?.id) return;
+    const clicked = !moving, onto = target;
+    finish();
+    if (clicked) selectWindow(name);
+    else if (onto) swapWindows(name, onto);
+  });
+  bar.addEventListener('pointercancel', (e) => { if (e.pointerId === start?.id) finish(); });
+}
+
+// Clicks inside Twitch's player never reach this page, but they do move focus to its iframe.
+let lastFocused = null;
+setInterval(() => {
+  const frame = document.activeElement;
+  if (frame === lastFocused) return;
+  lastFocused = frame;
+  if (frame?.tagName !== 'IFRAME') return;
+  if (navigator.userActivation && !navigator.userActivation.isActive) return;  // not a real click
+  const hit = [...tiles].find(([, t]) => t.video.contains(frame));
+  if (!hit) return;
+  // Let the click finish first, so pressing Twitch's own unmute button isn't undone.
+  setTimeout(() => {
+    if (tiles.get(hit[0]) === hit[1] && document.activeElement === frame) selectWindow(hit[0]);
+  }, 400);
+}, 150);
 
 function startPlayer(name) {
   const t = tiles.get(name);

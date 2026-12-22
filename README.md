@@ -18,7 +18,8 @@ Then open <http://localhost:8080>. Use `localhost`, not `127.0.0.1`, and don't o
 - **Add** channels by name or twitch.tv link. Separate several with spaces or commas.
 - **Click** a channel to watch it; click again to close it.
 - **Drag** a channel to reorder the list and the grid (or use the arrow keys on its handle).
-- **Speaker icon** plays that stream's sound, mutes the others and switches chat to it.
+- **Click a window** to hear it, mute the others and switch chat to it. The speaker icon does the same, and mutes it again.
+- **Drag a window by its title bar** onto another to swap their places. The channel list follows.
 - **Expand icon** enlarges one stream and shrinks the rest.
 
 Your list and layout are saved in the browser. Streams always start muted.
