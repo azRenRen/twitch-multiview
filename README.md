@@ -22,6 +22,8 @@ Then open <http://localhost:8080>. Use `localhost`, not `127.0.0.1`, and don't o
 - **Drag a window by its title bar** onto another to swap their places. The channel list follows.
 - **Expand icon** enlarges one stream and shrinks the rest.
 
+On a phone, streams stay on top and the tabs below switch between the channel list and chat.
+
 Your list and layout are saved in the browser. Streams always start muted.
 
 ## How live status works

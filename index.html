@@ -5,7 +5,10 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <meta name="color-scheme" content="dark">
 <title>Twitch Multiview</title>
-<link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'><path fill='%23ffb938' d='M1 2h6v5H1zM9 2h6v5H9zM1 9h6v5H1zM9 9h6v5H9z'/></svg>">
+<link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'><path fill='%23e5352b' d='M1 2h6v5H1zM9 2h6v5H9zM1 9h6v5H1zM9 9h6v5H9z'/></svg>">
+<meta name="theme-color" content="#0b0b0c">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Archivo:wdth,wght@100..125,400..700&display=swap">
 <link rel="stylesheet" href="style.css">
 </head>
 <body>
@@ -30,7 +33,7 @@
     </header>
     <div class="body">
       <form id="add">
-        <input id="name" aria-label="Channel name or Twitch link" placeholder="Channel name or link" autocomplete="off" autocapitalize="off" spellcheck="false">
+        <input id="name" aria-label="Channel name or Twitch link" placeholder="Name or Twitch link" autocomplete="off" autocapitalize="off" spellcheck="false">
         <button type="submit">Add</button>
       </form>
       <p id="add-error" role="alert" hidden></p>
@@ -42,8 +45,13 @@
   <main id="stage" aria-label="Streams">
     <div id="notice" role="alert" hidden></div>
     <div id="grid"></div>
-    <div id="stage-empty"><strong>Nothing playing</strong><span>Click a channel to watch it. You can watch up to 9 at once.</span></div>
+    <div id="stage-empty"><h2></h2><p></p><ul id="picks"></ul></div>
   </main>
+
+  <nav id="tabs" aria-label="Panel">
+    <button type="button" data-tab="channels">Channels</button>
+    <button type="button" data-tab="chat">Chat</button>
+  </nav>
 
   <aside id="chat" class="side" aria-label="Chat">
     <header>

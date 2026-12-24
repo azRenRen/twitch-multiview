@@ -1,13 +1,16 @@
 'use strict';
 
 const MAX_ACTIVE = 9;
-const BAR = 28;                    // tile title bar height, matches style.css
+const BAR = 36;                    // tile title bar height, matches style.css
 const GAP = 6;
 const POLL_MS = 2 * 60 * 1000;     // DecAPI caches uptime for up to 2 minutes
 const DETAILS_MS = 4 * 60 * 1000;  // and game/title for 3 minutes
 const MAX_PER_MINUTE = 80;         // DecAPI allows 100 requests a minute
 const MAX_PARALLEL = 6;
 const STORE = 'twitch-multiview';
+const AVATARS = STORE + '-avatars';
+const AVATAR_MS = 7 * 24 * 60 * 60 * 1000;
+const phone = matchMedia('(max-width: 760px)');
 
 const $ = (id) => document.getElementById(id);
 const VALID = /^[a-z0-9_]{1,25}$/;
@@ -15,7 +18,7 @@ const VALID = /^[a-z0-9_]{1,25}$/;
 /* ---------- State ---------- */
 
 const state = Object.assign(
-  { channels: [], active: [], focus: null, chat: null, collapsed: {} }, load());
+  { channels: [], active: [], focus: null, chat: null, collapsed: {}, tab: 'channels' }, load());
 let audio = null;                  // always starts silent: browsers block sound before a click
 const info = new Map();            // channel -> { status, since, game, title, ... }
 const rows = new Map();            // channel -> list row
@@ -32,6 +35,7 @@ function load() {
       focus: active.includes(s.focus) ? s.focus : null,
       chat: has(s.chat) ? s.chat : null,
       collapsed: s.collapsed || {},
+      tab: s.tab === 'chat' ? 'chat' : 'channels',
     };
   } catch { return {}; }
 }
@@ -65,6 +69,40 @@ function setLabel(button, label) {
   button.setAttribute('aria-label', label);
 }
 
+/* ---------- Avatars ---------- */
+
+let avatars = {};                  // channel -> { url, at }
+try { avatars = JSON.parse(localStorage.getItem(AVATARS)) || {}; } catch { /* start empty */ }
+
+// A round picture that shows the channel's initial until (or unless) the image loads.
+function avatar(name) {
+  const a = el('span', 'avatar', name.replace(/^_+/, '')[0] || '_');
+  a.dataset.channel = name;
+  a.setAttribute('aria-hidden', 'true');
+  paintAvatar(a);
+  return a;
+}
+function paintAvatar(a) {
+  const url = avatars[a.dataset.channel]?.url;
+  if (!url || a.querySelector('img')) return;
+  const img = new Image();
+  img.alt = '';
+  img.draggable = false;
+  img.onload = () => a.append(img);
+  img.src = url;
+}
+async function loadAvatar(name) {
+  const known = avatars[name];
+  if (known && Date.now() - known.at < AVATAR_MS) return;
+  try {
+    const url = await decapi('avatar', name);
+    if (!/^https:\/\/static-cdn\.jtvnw\.net\/\S+$/.test(url)) return;
+    avatars[name] = { url, at: Date.now() };
+    localStorage.setItem(AVATARS, JSON.stringify(avatars));
+  } catch { return; }
+  document.querySelectorAll(`.avatar[data-channel="${name}"]`).forEach(paintAvatar);
+}
+
 let toastTimer;
 function toast(message, undo) {
   const box = $('toast'), button = box.querySelector('button');
@@ -96,6 +134,7 @@ function addChannels(text) {
     state.channels.push(name);
     added++;
     checkLive(name);
+    loadAvatar(name);
   }
   let error = '';
   if (!parts.length) error = 'Enter a channel name.';
@@ -164,6 +203,7 @@ function setAudio(name) {
 
 // Clicking a window: hear it and show its chat.
 function selectWindow(name) {
+  if (state.tab !== 'chat') { state.tab = 'chat'; render(); }   // phones show one panel at a time
   if (audio !== name || state.chat !== name) setAudio(name);
 }
 
@@ -189,6 +229,35 @@ function render() {
   renderTiles();
   renderChat();
   renderSides();
+  renderEmpty();
+}
+
+// With nothing playing, the stage offers whoever is live.
+function renderEmpty() {
+  const box = $('stage-empty');
+  box.hidden = state.active.length > 0;
+  $('stage').classList.toggle('empty', !box.hidden);
+  if (box.hidden) return;
+  const live = state.channels.filter((c) => info.get(c)?.status === 'live');
+  const checking = state.channels.some((c) => !info.get(c)?.status);
+  const [title, hint] = !state.channels.length ? ['Add a channel to start', 'Type a name or paste a Twitch link in the channel list.']
+    : live.length ? ['Live now', `Pick up to ${MAX_ACTIVE} to watch together.`]
+    : checking ? ['Checking who is live', 'This takes a few seconds.']
+    : ['Nobody is live right now', 'This updates every 2 minutes. You can still open an offline channel from the list.'];
+  box.querySelector('h2').textContent = title;
+  box.querySelector('p').textContent = hint;
+  const key = live.map((c) => c + '|' + (info.get(c).game || '')).join('\n');
+  const picks = $('picks');
+  if (picks.dataset.key === key) return;
+  picks.dataset.key = key;
+  picks.replaceChildren(...live.map((c) => {
+    const li = el('li'), button = el('button');
+    button.type = 'button';
+    button.append(avatar(c), el('strong', '', c), el('span', '', info.get(c).game || 'Live'));
+    button.addEventListener('click', () => toggleWatching(c));
+    li.append(button);
+    return li;
+  }));
 }
 
 function renderList() {
@@ -217,11 +286,13 @@ function makeRow(name) {
   grip.append(icon('grip'));
   const pick = el('button', 'pick');
   pick.type = 'button';
+  const text = el('span', 'text');
   const line = el('span', 'line');
   const status = el('span', 'state');
-  line.append(el('span', 'dot'), el('span', 'name', name), status);
+  line.append(el('span', 'name', name), status);
   const game = el('span', 'game'), title = el('span', 'title');
-  pick.append(line, game, title);
+  text.append(line, game, title);
+  pick.append(avatar(name), text);
   pick.addEventListener('click', () => toggleWatching(name));
   li.append(grip, pick, iconButton('close', `Remove ${name}`, () => removeChannel(name)));
 
@@ -281,15 +352,20 @@ function updateRow(name) {
   const on = state.active.includes(name);
   row.el.classList.toggle('live', live);
   row.el.classList.toggle('on', on);
+  row.el.classList.toggle('heard', audio === name);
   row.pick.setAttribute('aria-pressed', on);
   row.status.textContent = live ? `Live ${formatUptime(i.since)}`
     : i.status === 'offline' ? 'Offline'
     : i.status === 'error' ? 'Unknown' : 'Checking…';
   row.game.textContent = live ? i.game || '' : '';
   row.title.textContent = live ? i.title || '' : '';
-  row.pick.title = live ? i.title || '' : i.status === 'error' ? i.message : '';
+  const detail = live ? i.title : i.status === 'error' ? i.message : row.status.textContent;
+  row.pick.title = detail ? `${name}: ${detail}` : name;
+  const t = tiles.get(name);
+  if (t) t.game.textContent = row.game.textContent;
   const liveCount = state.channels.filter((c) => info.get(c)?.status === 'live').length;
   $('count').textContent = state.channels.length ? `${liveCount} live` : '';
+  if (!state.active.length) renderEmpty();
 }
 
 function renderSides() {
@@ -302,6 +378,8 @@ function renderSides() {
     const arrow = (side === 'channels') === closed ? 'right' : 'left';
     button.querySelector('use').setAttribute('href', '#i-' + arrow);
   }
+  $('app').dataset.tab = state.tab;
+  for (const button of $('tabs').children) button.setAttribute('aria-pressed', button.dataset.tab === state.tab);
 }
 
 /* ---------- Streams ---------- */
@@ -323,7 +401,7 @@ function renderTiles() {
     t.focus.hidden = state.active.length < 2;
     setLabel(t.focus, big ? 'Back to equal grid' : `Enlarge ${name}`);
   }
-  $('stage-empty').hidden = state.active.length > 0;
+  sizeStage();
   layout();
 }
 
@@ -334,14 +412,17 @@ function makeTile(name) {
   const video = el('div', 'video');
   const sound = iconButton('muted', '', () => setAudio(audio === name ? null : name));
   const focus = iconButton('focus', '', () => { state.focus = state.focus === name ? null : name; render(); });
-  bar.append(el('span', 'name', name), sound, focus,
-    iconButton('refresh', `Reload ${name}`, () => startPlayer(name)),
+  const game = el('span', 'game', info.get(name)?.status === 'live' ? info.get(name).game : '');
+  const reload = iconButton('refresh', `Reload ${name}`, () => startPlayer(name));
+  reload.classList.add('reload');
+  bar.append(avatar(name), el('span', 'name', name), game, sound, focus, reload,
     iconButton('close', `Close ${name}`, () => toggleWatching(name)));
   box.append(bar, video);
   bar.title = 'Click to listen, drag to swap places';
   enableWindowDrag(name, box, bar);
-  tiles.set(name, { el: box, video, sound, focus, player: null, ready: false, setAt: 0 });
+  tiles.set(name, { el: box, video, sound, focus, game, player: null, ready: false, setAt: 0 });
   $('grid').append(box);
+  sizeStage();
   layout();                        // the player needs its real size before it starts
   startPlayer(name);
 }
@@ -389,6 +470,8 @@ function enableWindowDrag(name, box, bar) {
     });
     setTarget(under || null);
   });
+  // Otherwise a quick flick counts as a scroll, and the browser swallows the next tap.
+  bar.addEventListener('touchmove', (e) => e.preventDefault(), { passive: false });
   bar.addEventListener('pointerup', (e) => {
     if (e.pointerId !== start?.id) return;
     const clicked = !moving, onto = target;
@@ -455,6 +538,18 @@ setInterval(() => {
     if (muted && audio === name) return setAudio(null);
   }
 }, 1000);
+
+// On phones the stage is only as tall as its streams need, leaving room for the panel below.
+function sizeStage() {
+  const n = state.active.length, stage = $('stage');
+  if (!phone.matches || !n) { stage.style.height = ''; return; }
+  const cols = n > 2 ? 2 : 1, rowCount = Math.ceil(n / cols);
+  const tileW = (innerWidth - GAP * (cols + 1)) / cols;
+  const need = rowCount * (tileW * 9 / 16 + BAR + GAP) + GAP;
+  const most = innerHeight * 0.6;
+  stage.style.height = Math.round(state.focus && n > 1 ? most : Math.min(need, most)) + 'px';
+}
+addEventListener('resize', () => { sizeStage(); layout(); });
 
 // Largest equal 16:9 tiles that fit n streams into a box.
 function fit(n, x, y, w, h) {
@@ -641,6 +736,11 @@ for (const button of document.querySelectorAll('.toggle')) {
   });
 }
 
+$('tabs').addEventListener('click', (e) => {
+  const tab = e.target.closest('button')?.dataset.tab;
+  if (tab) { state.tab = tab; render(); }
+});
+
 if (location.protocol === 'file:') {
   $('notice').textContent = 'Twitch only plays on a web address. Start the local server described in README.md, then open http://localhost:8080.';
   $('notice').hidden = false;
@@ -653,3 +753,4 @@ if (location.protocol === 'file:') {
 
 render();
 pollAll();
+state.channels.forEach(loadAvatar);
