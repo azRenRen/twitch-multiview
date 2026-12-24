@@ -22,6 +22,12 @@ Then open <http://localhost:8080>. Use `localhost`, not `127.0.0.1`, and don't o
 - **Drag a window by its title bar** onto another to swap their places. The channel list follows.
 - **Expand icon** enlarges one stream and shrinks the rest.
 
+- **Bottom bar:** volume, pause all, data saver, full screen, groups, share and settings.
+- **Groups** save the open windows under a name and bring them back in one tap.
+- **Share** makes a link to what's on screen, or to your whole list for copying it to another device.
+- **Go-live alerts** appear when a listed channel comes online; turn on browser notifications in Settings.
+- **Keyboard shortcuts** are listed in Settings (press `?`).
+
 On a phone, streams stay on top and the tabs below switch between the channel list and chat.
 
 Your list and layout are saved in the browser. Streams always start muted.
@@ -31,6 +37,6 @@ Your list and layout are saved in the browser. Streams always start muted.
 `https://decapi.me/twitch/uptime/<channel>` returns either an uptime ("3 hours, 12 minutes"),
 which means live, or "<channel> is offline". Anything else shows as "Unknown"; hover to see why.
 Channels are checked every 2 minutes, and requests are capped at 80 a minute to stay under
-DecAPI's limit. Game and title are only fetched for live channels.
+DecAPI's limit. Game, title and viewer count are only fetched for live channels.
 
 DecAPI also reports misspelled or nonexistent channels as "offline".

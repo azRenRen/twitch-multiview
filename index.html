@@ -7,6 +7,8 @@
 <title>Twitch Multiview</title>
 <link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'><path fill='%23e5352b' d='M1 2h6v5H1zM9 2h6v5H9zM1 9h6v5H1zM9 9h6v5H9z'/></svg>">
 <meta name="theme-color" content="#0b0b0c">
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="apple-touch-icon" href="icon-180.png">
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
 <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Archivo:wdth,wght@100..125,400..700&display=swap">
 <link rel="stylesheet" href="style.css">
@@ -21,6 +23,15 @@
   <symbol id="i-focus" viewBox="0 0 16 16"><path d="M9.5 2.5h4v4M6.5 13.5h-4v-4M13.5 2.5 9 7M2.5 13.5 7 9"/></symbol>
   <symbol id="i-sound" viewBox="0 0 16 16"><path d="M2.5 6v4H5l3.5 3V3L5 6zM11 6a3 3 0 0 1 0 4M12.8 4a6 6 0 0 1 0 8"/></symbol>
   <symbol id="i-muted" viewBox="0 0 16 16"><path d="M2.5 6v4H5l3.5 3V3L5 6zM11 6.5l3 3M14 6.5l-3 3"/></symbol>
+  <symbol id="i-pause" viewBox="0 0 16 16"><path d="M5.5 3.5v9M10.5 3.5v9"/></symbol>
+  <symbol id="i-play" viewBox="0 0 16 16"><path d="M5 3v10l8-5z"/></symbol>
+  <symbol id="i-saver" viewBox="0 0 16 16"><path d="M2.5 11.5a6 6 0 1 1 11 0M8 9.5 5.5 6"/></symbol>
+  <symbol id="i-full" viewBox="0 0 16 16"><path d="M2.5 6V2.5H6M10 2.5h3.5V6M13.5 10v3.5H10M6 13.5H2.5V10"/></symbol>
+  <symbol id="i-groups" viewBox="0 0 16 16"><path d="M4 2.5h8v11L8 10.5l-4 3z"/></symbol>
+  <symbol id="i-share" viewBox="0 0 16 16"><path d="M8 10V2M5 4.5 8 2l3 2.5M3 8.5v5h10v-5"/></symbol>
+  <symbol id="i-settings" viewBox="0 0 16 16"><path d="M2 5h6M12 5h2M2 11h2M8 11h6M10 3.2v3.6M6 9.2v3.6"/></symbol>
+  <symbol id="i-sort" viewBox="0 0 16 16"><path d="M4.5 13V3M2 5.5 4.5 3 7 5.5M9.5 4H14M9.5 8H13M9.5 12h2"/></symbol>
+  <symbol id="i-popout" viewBox="0 0 16 16"><path d="M9 3h4v4M13 3 7.5 8.5M6.5 3.5H3v9.5h9.5V9.5"/></symbol>
 </svg>
 
 <div id="app">
@@ -28,6 +39,7 @@
     <header>
       <h1>Channels</h1>
       <span id="count" class="count"></span>
+      <button class="icon" id="sort" title="Move live channels to the top" aria-label="Move live channels to the top"><svg><use href="#i-sort"/></svg></button>
       <button class="icon" id="refresh" title="Check live status now" aria-label="Check live status now"><svg><use href="#i-refresh"/></svg></button>
       <button class="icon toggle" data-side="channels" aria-controls="channels"><svg><use href="#i-left"/></svg></button>
     </header>
@@ -46,6 +58,17 @@
     <div id="notice" role="alert" hidden></div>
     <div id="grid"></div>
     <div id="stage-empty"><h2></h2><p></p><ul id="picks"></ul></div>
+    <div id="dock" role="toolbar" aria-label="Playback">
+      <button class="icon" id="mute"><svg><use href="#i-muted"/></svg></button>
+      <input type="range" id="volume" min="2" max="100" value="50" aria-label="Volume">
+      <span id="hearing"></span>
+      <button class="icon" id="pause"><svg><use href="#i-pause"/></svg></button>
+      <button class="icon" id="saver"><svg><use href="#i-saver"/></svg></button>
+      <button class="icon" id="full" title="Full screen (F)" aria-label="Full screen"><svg><use href="#i-full"/></svg></button>
+      <button class="icon wide" data-open="groups" title="Saved groups"><svg><use href="#i-groups"/></svg><span>Groups</span></button>
+      <button class="icon wide" data-open="share" title="Share"><svg><use href="#i-share"/></svg><span>Share</span></button>
+      <button class="icon" data-open="settings" title="Settings and shortcuts (?)" aria-label="Settings and shortcuts"><svg><use href="#i-settings"/></svg></button>
+    </div>
   </main>
 
   <nav id="tabs" aria-label="Panel">
@@ -57,10 +80,49 @@
     <header>
       <button class="icon toggle" data-side="chat" aria-controls="chat"><svg><use href="#i-right"/></svg></button>
       <select id="chat-select" aria-label="Chat channel"></select>
+      <a class="icon" id="popout" target="_blank" rel="noopener" title="Open this chat in its own window" aria-label="Open this chat in its own window"><svg><use href="#i-popout"/></svg></a>
     </header>
     <div class="body" id="chat-body"><p id="chat-empty">Chat appears here once you add a channel.</p></div>
   </aside>
 </div>
+<dialog id="groups" aria-labelledby="groups-title">
+  <header><h2 id="groups-title">Groups</h2><button class="icon" data-close aria-label="Close"><svg><use href="#i-close"/></svg></button></header>
+  <p>Save the windows you have open and bring them back in one tap.</p>
+  <ul id="group-list"></ul>
+  <form id="group-form">
+    <input id="group-name" aria-label="Group name" placeholder="Name this group" maxlength="40" autocomplete="off" required>
+    <button type="submit" class="solid">Save</button>
+  </form>
+  <p id="group-hint"></p>
+</dialog>
+
+<dialog id="share" aria-labelledby="share-title">
+  <header><h2 id="share-title">Share</h2><button class="icon" data-close aria-label="Close"><svg><use href="#i-close"/></svg></button></header>
+  <button class="choice" data-share="watch"><strong>What's on screen</strong><span>A link that opens the same streams.</span></button>
+  <button class="choice" data-share="list"><strong>My whole channel list</strong><span>Open it on your phone or computer to copy your channels there.</span></button>
+</dialog>
+
+<dialog id="settings" aria-labelledby="settings-title">
+  <header><h2 id="settings-title">Settings</h2><button class="icon" data-close aria-label="Close"><svg><use href="#i-close"/></svg></button></header>
+  <label class="set"><span><strong>Save data</strong><span>Windows you aren't listening to or enlarging play at up to 480p.</span></span><input type="checkbox" role="switch" id="set-saver"></label>
+  <label class="set"><span><strong>Hide offline channels</strong><span>They come back when they go live.</span></span><input type="checkbox" role="switch" id="set-hide"></label>
+  <label class="set" id="notify-row"><span><strong>Go-live notifications</strong><span>Alerts you from other tabs too, while this page stays open.</span></span><input type="checkbox" role="switch" id="set-notify"></label>
+  <section id="keys">
+    <h3>Keyboard shortcuts</h3>
+    <dl>
+      <div><dt>1 – 9</dt><dd>Listen to that window</dd></div>
+      <div><dt>M</dt><dd>Mute or unmute</dd></div>
+      <div><dt>− / +</dt><dd>Volume</dd></div>
+      <div><dt>Space</dt><dd>Pause or play all</dd></div>
+      <div><dt>E</dt><dd>Enlarge the window you hear</dd></div>
+      <div><dt>F</dt><dd>Full screen</dd></div>
+      <div><dt>L / C</dt><dd>Show or hide list, chat</dd></div>
+      <div><dt>/</dt><dd>Add a channel</dd></div>
+    </dl>
+    <p>After clicking inside a player, click a title bar first so the keys reach this page.</p>
+  </section>
+</dialog>
+
 <div id="toast" role="status" hidden><span></span><button type="button">Undo</button></div>
 
 <script src="https://player.twitch.tv/js/embed/v1.js"></script>

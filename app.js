@@ -18,7 +18,10 @@ const VALID = /^[a-z0-9_]{1,25}$/;
 /* ---------- State ---------- */
 
 const state = Object.assign(
-  { channels: [], active: [], focus: null, chat: null, collapsed: {}, tab: 'channels' }, load());
+  { channels: [], active: [], focus: null, chat: null, collapsed: {}, tab: 'channels',
+    groups: [], volume: null, saver: false, hideOffline: false, notify: false }, load());
+let lastHeard = null;              // what M unmutes
+let paused = false;
 let audio = null;                  // always starts silent: browsers block sound before a click
 const info = new Map();            // channel -> { status, since, game, title, ... }
 const rows = new Map();            // channel -> list row
@@ -36,6 +39,11 @@ function load() {
       chat: has(s.chat) ? s.chat : null,
       collapsed: s.collapsed || {},
       tab: s.tab === 'chat' ? 'chat' : 'channels',
+      groups: (Array.isArray(s.groups) ? s.groups : [])
+        .map((g) => ({ name: String(g?.name || ''), channels: (g?.channels || []).filter((c) => VALID.test(c)).slice(0, MAX_ACTIVE) }))
+        .filter((g) => g.name && g.channels.length),
+      volume: s.volume > 0 && s.volume <= 1 ? s.volume : null,
+      saver: !!s.saver, hideOffline: !!s.hideOffline, notify: !!s.notify,
     };
   } catch { return {}; }
 }
@@ -104,10 +112,11 @@ async function loadAvatar(name) {
 }
 
 let toastTimer;
-function toast(message, undo) {
+function toast(message, undo, label = 'Undo') {
   const box = $('toast'), button = box.querySelector('button');
   box.querySelector('span').textContent = message;
   button.hidden = !undo;
+  button.textContent = label;
   button.onclick = () => { box.hidden = true; undo(); };
   box.hidden = false;
   clearTimeout(toastTimer);
@@ -196,7 +205,7 @@ function moveChannel(name, index) {
 
 function setAudio(name) {
   audio = name;
-  if (name) state.chat = name;
+  if (name) state.chat = lastHeard = name;
   applyAudio();
   render();
 }
@@ -218,6 +227,35 @@ function swapWindows(a, b) {
   render();
 }
 
+// Replace what's on screen, adding any channels that aren't in the list yet.
+function watchOnly(names) {
+  addToList(names);
+  state.active = names.slice(0, MAX_ACTIVE);
+  if (!state.active.includes(state.focus)) state.focus = null;
+  if (!state.active.includes(audio)) audio = null;
+  if (!state.active.includes(state.chat)) state.chat = null;
+  render();
+}
+function addToList(names) {
+  const fresh = [...new Set(names)].filter((c) => !state.channels.includes(c));
+  state.channels.push(...fresh);
+  fresh.forEach((c) => { checkLive(c); loadAvatar(c); });
+  return fresh.length;
+}
+
+function sortLiveFirst() {
+  const before = [...state.channels];
+  const rank = (c) => (info.get(c)?.status === 'live' ? 0 : 1);
+  state.channels.sort((a, b) => rank(a) - rank(b));
+  if (before.join() === state.channels.join()) return toast('Live channels are already at the top.');
+  render();
+  toast('Live channels moved to the top', () => {
+    // Channels may have been added or removed since.
+    state.channels.sort((a, b) => (before.indexOf(a) + 1 || 1e9) - (before.indexOf(b) + 1 || 1e9));
+    render();
+  });
+}
+
 /* ---------- Rendering ---------- */
 
 function render() {
@@ -230,6 +268,7 @@ function render() {
   renderChat();
   renderSides();
   renderEmpty();
+  renderDock();
 }
 
 // With nothing playing, the stage offers whoever is live.
@@ -246,14 +285,14 @@ function renderEmpty() {
     : ['Nobody is live right now', 'This updates every 2 minutes. You can still open an offline channel from the list.'];
   box.querySelector('h2').textContent = title;
   box.querySelector('p').textContent = hint;
-  const key = live.map((c) => c + '|' + (info.get(c).game || '')).join('\n');
+  const key = live.map((c) => c + '|' + gameLine(info.get(c))).join('\n');
   const picks = $('picks');
   if (picks.dataset.key === key) return;
   picks.dataset.key = key;
   picks.replaceChildren(...live.map((c) => {
     const li = el('li'), button = el('button');
     button.type = 'button';
-    button.append(avatar(c), el('strong', '', c), el('span', '', info.get(c).game || 'Live'));
+    button.append(avatar(c), el('strong', '', c), el('span', '', gameLine(info.get(c)) || 'Live'));
     button.addEventListener('click', () => toggleWatching(c));
     li.append(button);
     return li;
@@ -300,7 +339,8 @@ function makeRow(name) {
     const step = { ArrowUp: -1, ArrowDown: 1 }[e.key];
     if (!step) return;
     e.preventDefault();
-    const to = state.channels.indexOf(name) + step;
+    let to = state.channels.indexOf(name) + step;
+    while (rows.get(state.channels[to])?.el.hidden) to += step;
     if (to >= 0 && to < state.channels.length) moveChannel(name, to);
   });
 
@@ -344,6 +384,13 @@ function formatUptime(since) {
   return h ? `${h}h ${String(mins % 60).padStart(2, '0')}m` : `${mins}m`;
 }
 
+const compact = new Intl.NumberFormat('en', { notation: 'compact', maximumFractionDigits: 1 });
+function gameLine(i) {
+  if (i.status !== 'live') return '';
+  const viewers = i.viewers >= 0 ? `${compact.format(i.viewers)} watching` : '';
+  return [i.game, viewers].filter(Boolean).join(' · ');
+}
+
 function updateRow(name) {
   const row = rows.get(name);
   if (!row) return;
@@ -357,7 +404,8 @@ function updateRow(name) {
   row.status.textContent = live ? `Live ${formatUptime(i.since)}`
     : i.status === 'offline' ? 'Offline'
     : i.status === 'error' ? 'Unknown' : 'Checking…';
-  row.game.textContent = live ? i.game || '' : '';
+  row.game.textContent = gameLine(i);
+  row.el.hidden = state.hideOffline && i.status === 'offline' && !on;
   row.title.textContent = live ? i.title || '' : '';
   const detail = live ? i.title : i.status === 'error' ? i.message : row.status.textContent;
   row.pick.title = detail ? `${name}: ${detail}` : name;
@@ -366,6 +414,24 @@ function updateRow(name) {
   const liveCount = state.channels.filter((c) => info.get(c)?.status === 'live').length;
   $('count').textContent = state.channels.length ? `${liveCount} live` : '';
   if (!state.active.length) renderEmpty();
+}
+
+function renderDock() {
+  const none = !state.active.length;
+  const use = (id, name) => $(id).querySelector('use').setAttribute('href', '#i-' + name);
+  use('mute', audio ? 'sound' : 'muted');
+  setLabel($('mute'), audio ? 'Mute (M)' : 'Unmute (M)');
+  $('volume').disabled = !audio;
+  if (state.volume) $('volume').value = Math.round(state.volume * 100);
+  $('hearing').textContent = audio || (none ? '' : 'Muted');
+  use('pause', paused ? 'play' : 'pause');
+  setLabel($('pause'), paused ? 'Play all (Space)' : 'Pause all (Space)');
+  setLabel($('saver'), state.saver ? 'Data saver is on' : 'Data saver is off');
+  $('saver').setAttribute('aria-pressed', state.saver);
+  $('mute').disabled = $('pause').disabled = none;
+  $('set-saver').checked = state.saver;
+  $('set-hide').checked = state.hideOffline;
+  $('set-notify').checked = state.notify;
 }
 
 function renderSides() {
@@ -401,6 +467,7 @@ function renderTiles() {
     t.focus.hidden = state.active.length < 2;
     setLabel(t.focus, big ? 'Back to equal grid' : `Enlarge ${name}`);
   }
+  applyQuality();
   sizeStage();
   layout();
 }
@@ -412,7 +479,7 @@ function makeTile(name) {
   const video = el('div', 'video');
   const sound = iconButton('muted', '', () => setAudio(audio === name ? null : name));
   const focus = iconButton('focus', '', () => { state.focus = state.focus === name ? null : name; render(); });
-  const game = el('span', 'game', info.get(name)?.status === 'live' ? info.get(name).game : '');
+  const game = el('span', 'game', gameLine(info.get(name) || {}));
   const reload = iconButton('refresh', `Reload ${name}`, () => startPlayer(name));
   reload.classList.add('reload');
   bar.append(avatar(name), el('span', 'name', name), game, sound, focus, reload,
@@ -420,9 +487,10 @@ function makeTile(name) {
   box.append(bar, video);
   bar.title = 'Click to listen, drag to swap places';
   enableWindowDrag(name, box, bar);
-  tiles.set(name, { el: box, video, sound, focus, game, player: null, ready: false, setAt: 0 });
+  tiles.set(name, { el: box, video, sound, focus, game, player: null, ready: false, setAt: 0, quality: 'auto' });
   $('grid').append(box);
   sizeStage();
+  paused = false;
   layout();                        // the player needs its real size before it starts
   startPlayer(name);
 }
@@ -503,6 +571,7 @@ function startPlayer(name) {
   t.video.replaceChildren();
   t.player = null;
   t.ready = false;
+  t.quality = 'auto';
   if (!window.Twitch?.Player) {
     t.video.append(el('p', '', "Twitch's player script didn't load. Check your connection or ad blocker, then reload the page."));
     return;
@@ -517,6 +586,48 @@ function startPlayer(name) {
     t.ready = true;
     applyAudio(name);
   });
+  // Twitch only knows the available qualities once video is playing.
+  player.addEventListener(Twitch.Player.PLAYING, () => { if (t.player === player) applyQuality(); });
+}
+
+function applyQuality() {
+  for (const [name, t] of tiles) {
+    if (!t.ready) continue;
+    let want = 'auto';
+    if (state.saver && name !== audio && name !== state.focus) {
+      const height = (q) => q.height || parseInt(q.name, 10) || 0;
+      const all = (t.player.getQualities() || []).filter((q) => q.group !== 'auto' && height(q)).sort((a, b) => height(b) - height(a));
+      const low = all.find((q) => height(q) <= 480) || all.at(-1);
+      if (!low) continue;          // not known yet
+      want = low.group;
+    }
+    if (t.quality === want) continue;
+    t.quality = want;
+    t.player.setQuality(want);
+  }
+}
+
+function setPaused(value) {
+  if (!tiles.size) return;
+  paused = value;
+  for (const t of tiles.values()) if (t.player) t.player[paused ? 'pause' : 'play']();
+  renderDock();
+}
+
+function setVolume(value) {
+  if (!audio) return;
+  state.volume = Math.min(1, Math.max(0.02, value));
+  const t = tiles.get(audio);
+  t.setAt = Date.now();
+  t.player?.setVolume(state.volume);
+  save();
+  renderDock();
+}
+
+function toggleMute() {
+  if (audio) return setAudio(null);
+  const name = [lastHeard, state.focus, state.chat].find((c) => state.active.includes(c)) || state.active[0];
+  if (name) setAudio(name);
 }
 
 function applyAudio(only) {
@@ -525,17 +636,24 @@ function applyAudio(only) {
     const heard = name === audio;
     t.setAt = Date.now();
     t.player.setMuted(!heard);
-    if (heard && t.ready && t.player.getVolume() === 0) t.player.setVolume(0.5);
+    if (heard && state.volume) t.player.setVolume(state.volume);
+    else if (heard && t.ready && t.player.getVolume() === 0) t.player.setVolume(0.5);
   }
 }
 
-// Follow mute changes made with Twitch's own player controls.
+// Follow mute and volume changes made with Twitch's own player controls.
 setInterval(() => {
   for (const [name, t] of tiles) {
     if (!t.ready || Date.now() - t.setAt < 2500) continue;
     const muted = t.player.getMuted();
     if (!muted && audio !== name) return setAudio(name);
     if (muted && audio === name) return setAudio(null);
+    const volume = t.player.getVolume();
+    if (audio === name && volume > 0 && Math.abs(volume - (state.volume ?? -1)) > 0.01) {
+      state.volume = volume;
+      save();
+      renderDock();
+    }
   }
 }, 1000);
 
@@ -546,8 +664,9 @@ function sizeStage() {
   const cols = n > 2 ? 2 : 1, rowCount = Math.ceil(n / cols);
   const tileW = (innerWidth - GAP * (cols + 1)) / cols;
   const need = rowCount * (tileW * 9 / 16 + BAR + GAP) + GAP;
-  const most = innerHeight * 0.6;
-  stage.style.height = Math.round(state.focus && n > 1 ? most : Math.min(need, most)) + 'px';
+  const dock = $('dock').offsetHeight;
+  const most = innerHeight * 0.66 - dock;
+  stage.style.height = Math.round(state.focus && n > 1 ? most : Math.min(need, most)) + dock + 'px';
 }
 addEventListener('resize', () => { sizeStage(); layout(); });
 
@@ -622,6 +741,8 @@ function renderChat() {
   select.disabled = !state.channels.length;
   select.value = state.chat || '';
   $('chat-empty').hidden = !!state.chat;
+  $('popout').hidden = !state.chat;
+  if (state.chat) $('popout').href = `https://www.twitch.tv/popout/${state.chat}/chat?darkpopout`;
   if (chatShown === state.chat) return;
   chatShown = state.chat;
   $('chat-body').querySelector('iframe')?.remove();
@@ -675,12 +796,14 @@ async function checkLive(name) {
   if (i.busy) return;
   i.busy = true;
   try {
+    const before = i.status;
     const text = await decapi('uptime', name);
     const ms = parseUptime(text);
     if (ms !== null) {
       if (i.status !== 'live') i.detailsAt = 0;
       i.status = 'live';
       i.since = Date.now() - ms;
+      if (before === 'offline') wentLive(name);
     } else if (/ is offline$/i.test(text)) {
       i.status = 'offline';
     } else {
@@ -695,6 +818,9 @@ async function checkLive(name) {
   updateRow(name);
   if (i.status === 'live' && Date.now() - (i.detailsAt || 0) > DETAILS_MS) {
     i.detailsAt = Date.now();
+    decapi('viewercount', name).then((text) => {
+      if (/^\d+$/.test(text)) { i.viewers = +text; updateRow(name); }
+    }, () => { /* the count is optional */ });
     for (const field of ['game', 'title']) {
       decapi(field, name).then((text) => {
         if (/^(An error occurred|User not found|\[Error from)/.test(text)) return;
@@ -705,13 +831,36 @@ async function checkLive(name) {
   }
 }
 
+// Several channels can go live in one check, so announce them together.
+let newlyLive = [], liveTimer;
+function wentLive(name) {
+  newlyLive.push(name);
+  clearTimeout(liveTimer);
+  liveTimer = setTimeout(() => {
+    const names = newlyLive.filter((c) => state.channels.includes(c));
+    newlyLive = [];
+    if (!names.length) return;
+    const text = `${new Intl.ListFormat('en').format(names)} ${names.length > 1 ? 'are' : 'is'} live`;
+    const waiting = () => names.filter((c) => state.channels.includes(c) && !state.active.includes(c));
+    toast(text, waiting().length ? () => waiting().forEach(toggleWatching) : null, 'Watch');
+    if (state.notify && document.hidden) notify(text);
+  }, 2500);
+}
+function notify(text) {
+  try {
+    const n = new Notification(text, { icon: 'icon-192.png', tag: 'live' });
+    n.onclick = () => { window.focus(); n.close(); };
+    return true;
+  } catch { return false; }        // some phones only allow this for installed apps
+}
+
 let lastPoll = 0;
 function pollAll() {
   lastPoll = Date.now();
   state.channels.forEach(checkLive);
 }
 setInterval(() => {
-  if (document.hidden) return;
+  if (document.hidden && !state.notify) return;
   if (Date.now() - lastPoll >= POLL_MS) pollAll();
   state.channels.forEach(updateRow);    // keep the uptime clock moving
 }, 15000);
@@ -741,6 +890,147 @@ $('tabs').addEventListener('click', (e) => {
   if (tab) { state.tab = tab; render(); }
 });
 
+/* ---------- Dock, dialogs and shortcuts ---------- */
+
+$('mute').addEventListener('click', toggleMute);
+$('volume').addEventListener('input', (e) => setVolume(e.target.value / 100));
+$('pause').addEventListener('click', () => setPaused(!paused));
+$('sort').addEventListener('click', sortLiveFirst);
+
+function setSaver(on) {
+  state.saver = on;
+  render();
+  toast(on ? "Data saver on: windows you aren't listening to play at up to 480p" : 'Data saver off');
+}
+$('saver').addEventListener('click', () => setSaver(!state.saver));
+$('set-saver').addEventListener('change', (e) => setSaver(e.target.checked));
+$('set-hide').addEventListener('change', (e) => { state.hideOffline = e.target.checked; render(); });
+$('notify-row').hidden = !('Notification' in window);
+$('set-notify').addEventListener('change', async (e) => {
+  let on = e.target.checked;
+  if (on && await Notification.requestPermission() !== 'granted') {
+    on = false;
+    toast('Notifications are blocked. Allow them for this site in your browser settings.');
+  } else if (on && !notify('Go-live notifications are on')) {
+    on = false;
+    toast("This browser can't show notifications from a web page.");
+  }
+  state.notify = on;
+  render();
+});
+
+function toggleFull() {
+  if (document.fullscreenElement) document.exitFullscreen();
+  else document.documentElement.requestFullscreen?.().catch(() => {});
+}
+$('full').hidden = !document.fullscreenEnabled;   // iPhones don't offer it
+$('full').addEventListener('click', toggleFull);
+document.addEventListener('fullscreenchange', () => {
+  const on = !!document.fullscreenElement;
+  document.body.classList.toggle('full', on);
+  setLabel($('full'), on ? 'Leave full screen (F)' : 'Full screen (F)');
+});
+
+for (const button of document.querySelectorAll('[data-open]')) {
+  button.addEventListener('click', () => {
+    renderGroups();
+    document.querySelector('[data-share="watch"]').disabled = !state.active.length;
+    document.querySelector('[data-share="list"]').disabled = !state.channels.length;
+    $(button.dataset.open).showModal();
+  });
+}
+for (const dialog of document.querySelectorAll('dialog')) {
+  dialog.addEventListener('click', (e) => {
+    if (e.target === dialog || e.target.closest('[data-close]')) dialog.close();
+  });
+}
+
+function renderGroups() {
+  $('group-list').replaceChildren(...state.groups.map((g) => {
+    const li = el('li'), open = el('button', 'choice'), faces = el('span', 'faces');
+    open.type = 'button';
+    faces.append(...g.channels.map(avatar));
+    open.append(el('strong', '', g.name), faces);
+    open.title = g.channels.join(', ');
+    open.addEventListener('click', () => { $('groups').close(); watchOnly(g.channels); });
+    li.append(open, iconButton('close', `Delete ${g.name}`, () => {
+      const at = state.groups.indexOf(g);
+      state.groups.splice(at, 1);
+      save();
+      renderGroups();
+      $('groups').close();
+      toast(`Deleted ${g.name}`, () => { state.groups.splice(at, 0, g); save(); });
+    }));
+    return li;
+  }));
+  const none = !state.active.length;
+  $('group-form').hidden = none;
+  $('group-hint').hidden = !none;
+  $('group-hint').textContent = 'Open some streams first, then save them here.';
+}
+$('group-form').addEventListener('submit', (e) => {
+  e.preventDefault();
+  const name = $('group-name').value.trim();
+  if (!name) return;
+  const group = { name, channels: [...state.active] };
+  const at = state.groups.findIndex((g) => g.name.toLowerCase() === name.toLowerCase());
+  if (at >= 0) state.groups[at] = group; else state.groups.push(group);
+  $('group-name').value = '';
+  save();
+  renderGroups();
+});
+
+for (const button of document.querySelectorAll('[data-share]')) {
+  button.addEventListener('click', async () => {
+    const what = button.dataset.share;
+    const names = what === 'watch' ? state.active : state.channels;
+    const url = `${location.origin}${location.pathname}#${what}=${names.join()}`;
+    $('share').close();
+    if (phone.matches && navigator.share) {
+      try { await navigator.share({ title: 'Twitch Multiview', url }); } catch { /* cancelled */ }
+      return;
+    }
+    try { await navigator.clipboard.writeText(url); toast('Link copied'); }
+    catch { prompt('Copy this link:', url); }
+  });
+}
+
+// Shared links: #watch=a,b opens those streams, #list=a,b adds channels.
+function openLink() {
+  const m = location.hash.match(/^#(watch|list)=(.+)$/);
+  if (!m) return;
+  history.replaceState(null, '', location.pathname + location.search);
+  const names = [...new Set(m[2].toLowerCase().split(/,|%2c/i).filter((c) => VALID.test(c)))].slice(0, 200);
+  if (!names.length) return;
+  if (m[1] === 'watch') return watchOnly(names);
+  const added = addToList(names);
+  render();
+  toast(added ? `Added ${added} channel${added > 1 ? 's' : ''} to your list` : 'Those channels are already in your list');
+}
+addEventListener('hashchange', openLink);
+
+document.addEventListener('keydown', (e) => {
+  if (e.ctrlKey || e.metaKey || e.altKey || e.defaultPrevented || document.querySelector('dialog[open]')) return;
+  if (e.target.closest?.('input:not([type="range"]), select, textarea')) return;
+  if (e.key === ' ' && e.target.closest?.('button, a')) return;   // space presses the focused button
+  const side = (name) => () => { state.collapsed[name] = !state.collapsed[name]; state.tab = name; render(); };
+  const step = (by) => () => setVolume((state.volume ?? 0.5) + by);
+  const nth = state.active[e.key - 1];
+  const run = nth && /^[1-9]$/.test(e.key) ? () => selectWindow(nth) : {
+    m: toggleMute, ' ': () => setPaused(!paused), f: toggleFull, l: side('channels'), c: side('chat'),
+    '-': step(-0.1), '+': step(0.1), '=': step(0.1),
+    e: () => {
+      const name = audio || state.focus || state.active[0];
+      if (name) { state.focus = state.focus === name ? null : name; render(); }
+    },
+    '/': () => { state.collapsed.channels = false; state.tab = 'channels'; render(); $('name').focus(); },
+    '?': () => document.querySelector('[data-open="settings"]').click(),
+  }[e.key.toLowerCase()];
+  if (!run) return;
+  e.preventDefault();
+  run();
+});
+
 if (location.protocol === 'file:') {
   $('notice').textContent = 'Twitch only plays on a web address. Start the local server described in README.md, then open http://localhost:8080.';
   $('notice').hidden = false;
@@ -754,3 +1044,4 @@ if (location.protocol === 'file:') {
 render();
 pollAll();
 state.channels.forEach(loadAvatar);
+openLink();
