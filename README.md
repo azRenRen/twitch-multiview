@@ -23,6 +23,9 @@ Then open <http://localhost:8080>. Use `localhost`, not `127.0.0.1`, and don't o
 - **Expand icon** enlarges one stream and shrinks the rest.
 
 - **Bottom bar:** volume, pause all, data saver, full screen, groups, share and settings.
+- **Star** a channel and it opens by itself when it goes live, once per broadcast.
+- **Layout** (`G`): equal windows, one big or two big. On a computer, chat can sit on either side and split in two.
+- **Ended streams** close after a few minutes. You can turn this off in Settings.
 - **Groups** save the open windows under a name and bring them back in one tap.
 - **Share** makes a link to what's on screen, or to your whole list for copying it to another device.
 - **Go-live alerts** appear when a listed channel comes online; turn on browser notifications in Settings.

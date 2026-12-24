@@ -69,19 +69,25 @@ h1 { font-size: 18px; margin: 0 4px 0 6px; }
 .row.on .avatar { box-shadow: 0 0 0 2px var(--hover), 0 0 0 4px var(--text); }
 .row.heard .avatar { box-shadow: 0 0 0 2px var(--hover), 0 0 0 4px var(--air); }
 /* Reorder and remove appear over the row's right end when it is hovered or focused. */
-.grip, .row > .icon { position: absolute; z-index: 1; top: 50%; translate: 0 -50%; width: 30px; height: 36px; display: grid; place-items: center; padding: 0; border: 0; background: var(--hover); color: var(--soft); opacity: 0; }
-.grip { right: 36px; border-radius: 6px 0 0 6px; cursor: grab; }
+.grip, .star, .row > .icon { position: absolute; z-index: 1; top: 50%; translate: 0 -50%; width: 30px; height: 36px; display: grid; place-items: center; padding: 0; border: 0; background: var(--hover); color: var(--soft); opacity: 0; }
+.star { right: 66px; border-radius: 6px 0 0 6px; }
+.grip { right: 36px; cursor: grab; }
+.starred .star svg, .mark { fill: currentColor; }
+.mark { display: none; flex: none; align-self: center; width: 12px; height: 12px; margin-left: -2px; }
+.starred .mark { display: block; }
 .row > .icon { right: 6px; border-radius: 0 6px 6px 0; }
 .grip svg { stroke-width: 2.4; }
-.grip:hover, .row > .icon:hover { color: #fff; }
-.row:hover .grip, .row:hover > .icon, .row:focus-within .grip, .row:focus-within > .icon { opacity: 1; }
+.grip:hover, .star:hover, .row > .icon:hover { color: #fff; }
+.row:is(:hover, :focus-within) > :is(.star, .grip, .icon) { opacity: 1; }
 @media (hover: hover) {
   .row:hover .state, .row:focus-within .state { visibility: hidden; }
 }
 @media (hover: none) {
-  .grip { display: none; }
+  .grip, .starred .mark { display: none; }
+  .star { opacity: 1; background: none; width: 40px; height: 44px; right: 42px; color: var(--dim); }
+  .starred .star { color: var(--text); }
   .row > .icon { opacity: 1; background: none; width: 44px; height: 44px; right: 0; }
-  .pick { padding-right: 48px; }
+  .pick { padding-right: 88px; }
 }
 
 /* Collapsed: channels become a rail of avatars that still works; chat tucks away. */
@@ -90,11 +96,13 @@ h1 { font-size: 18px; margin: 0 4px 0 6px; }
   #chat.collapsed { width: 40px; }
   .side.collapsed header { padding: 0; justify-content: center; }
   .side.collapsed header > :not(.toggle), .side.collapsed #add, .side.collapsed #add-error, .side.collapsed #list-empty,
-  .side.collapsed .text, .side.collapsed .grip, .side.collapsed .row > .icon, #chat.collapsed .body { display: none; }
+  .side.collapsed .text, .side.collapsed .grip, .side.collapsed .star, .side.collapsed #chat2, .side.collapsed .row > .icon, #chat.collapsed .body { display: none; }
   .side.collapsed #list { padding: 0 4px; scrollbar-width: none; }
   .side.collapsed .pick { justify-content: center; padding: 6px; min-height: 52px; }
   .side.collapsed .avatar { width: 34px; height: 34px; }
 }
+
+#app.chat-left { flex-direction: row-reverse; }
 
 /* Stage */
 #stage { position: relative; flex: 1; min-height: 0; display: flex; flex-direction: column; }
@@ -116,6 +124,8 @@ h1 { font-size: 18px; margin: 0 4px 0 6px; }
 #grid.busy iframe { pointer-events: none; }
 @container (max-width: 300px) { .bar .game { visibility: hidden; margin: 0; } .bar .reload { display: none; } }
 @container (max-width: 230px) { .bar .avatar { display: none; } .bar .icon { width: 28px; } }
+/* Tiny windows: tap to listen, close from the list. */
+@container (max-width: 150px) { .bar .icon:not(.focus) { display: none; } .bar .game { display: none; } .bar .name { flex: 1; font-size: 13px; } }
 .video { height: calc(100% - 36px); }
 .video iframe { display: block; width: 100%; height: 100%; border: 0; }
 .video p { margin: 0; padding: 16px; color: var(--soft); }
@@ -181,7 +191,15 @@ dd { margin: 0; color: var(--soft); }
 #keys p { margin: 0; font-size: 14px; }
 @media (hover: none) { #keys { display: none; } }
 
-#chat-body iframe { flex: 1; width: 100%; border: 0; }
+/* Layout pictures */
+.pics { display: flex; gap: 8px; }
+.pics button { flex: 1; display: flex; flex-direction: column; align-items: center; gap: 8px; padding: 14px 6px 12px; border: 0; border-radius: 8px; background: var(--raised); color: var(--dim); }
+.pics button:hover { background: var(--hover); }
+.pics button[aria-pressed="true"] { background: var(--text); color: #111; font-weight: 650; }
+.pic { width: 80px; height: 50px; fill: currentColor; stroke: none; }
+
+#chat2 { flex: 1; min-height: 0; display: flex; flex-direction: column; border-top: 1px solid var(--line); }
+#chat-body iframe, #chat2-body iframe { flex: 1; width: 100%; border: 0; }
 #tabs { display: none; }
 #toast { position: fixed; z-index: 5; left: 50%; bottom: 64px; translate: -50% 0; width: max-content; max-width: calc(100% - 32px); display: flex; gap: 16px; align-items: center; padding: 12px 16px; border-radius: 8px; background: var(--text); color: #111; }
 #toast button { border: 0; background: none; padding: 0; font-weight: 650; text-decoration: underline; text-underline-offset: 3px; }
@@ -191,12 +209,13 @@ dd { margin: 0; color: var(--soft); }
 
 /* Phones: streams on top, one panel below, tabs to switch it. */
 @media (max-width: 760px) {
-  #app { flex-direction: column; height: 100dvh; }
+  #app, #app.chat-left { flex-direction: column; height: 100dvh; }
   #stage { order: 0; flex: none; }
   #tabs { order: 1; display: flex; flex: none; background: var(--panel); border-bottom: 1px solid var(--line); }
   #tabs button { flex: 1; height: 46px; border: 0; background: none; color: var(--dim); font-weight: 650; border-bottom: 2px solid transparent; }
   #tabs button[aria-pressed="true"] { color: var(--text); border-color: var(--text); }
   .side { order: 2; width: 100% !important; flex: 1; }
+  .desk, #split, #chat2 { display: none !important; }
   .side .toggle { display: none; }
   [data-tab="channels"] #chat, [data-tab="chat"] #channels { display: none; }
   #channels header { height: 48px; }
@@ -205,7 +224,7 @@ dd { margin: 0; color: var(--soft); }
   #add input, select { height: 44px; font-size: 16px; }
   #stage.empty #grid { display: none; }
   #dock { padding: 0 8px; justify-content: space-between; gap: 0; }
-  #dock .icon { width: 44px; height: 44px; padding: 0; }
+  #dock .icon { flex: 0 1 44px; height: 44px; padding: 0; }
   #dock .wide span, #volume, #hearing { display: none; }
   #stage-empty { position: static; padding: 24px 16px 20px; }
   #stage-empty p { margin: 6px 0 0; font-size: 15px; }

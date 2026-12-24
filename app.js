@@ -7,6 +7,8 @@ const POLL_MS = 2 * 60 * 1000;     // DecAPI caches uptime for up to 2 minutes
 const DETAILS_MS = 4 * 60 * 1000;  // and game/title for 3 minutes
 const MAX_PER_MINUTE = 80;         // DecAPI allows 100 requests a minute
 const MAX_PARALLEL = 6;
+const ENDED_MS = 3.5 * 60 * 1000;  // offline this long before its window closes
+const SAME_STREAM_MS = 15 * 60 * 1000;
 const STORE = 'twitch-multiview';
 const AVATARS = STORE + '-avatars';
 const AVATAR_MS = 7 * 24 * 60 * 60 * 1000;
@@ -18,7 +20,8 @@ const VALID = /^[a-z0-9_]{1,25}$/;
 /* ---------- State ---------- */
 
 const state = Object.assign(
-  { channels: [], active: [], focus: null, chat: null, collapsed: {}, tab: 'channels',
+  { channels: [], active: [], big: [], bigCount: 0, chat: null, chat2: null, split: false,
+    chatLeft: false, stars: [], opened: {}, closeEnded: true, collapsed: {}, tab: 'channels',
     groups: [], volume: null, saver: false, hideOffline: false, notify: false }, load());
 let lastHeard = null;              // what M unmutes
 let paused = false;
@@ -35,7 +38,13 @@ function load() {
     const active = [...new Set((s.active || []).filter(has))].slice(0, MAX_ACTIVE);
     return {
       channels, active,
-      focus: active.includes(s.focus) ? s.focus : null,
+      // `focus` is how older versions stored one enlarged window.
+      big: (s.big || [s.focus]).filter((c) => active.includes(c)),
+      bigCount: [0, 1, 2].includes(s.bigCount) ? s.bigCount : active.includes(s.focus) ? 1 : 0,
+      chat2: has(s.chat2) ? s.chat2 : null,
+      split: !!s.split, chatLeft: !!s.chatLeft,
+      stars: (s.stars || []).filter(has), opened: s.opened || {},
+      closeEnded: s.closeEnded !== false,
       chat: has(s.chat) ? s.chat : null,
       collapsed: s.collapsed || {},
       tab: s.tab === 'chat' ? 'chat' : 'channels',
@@ -158,10 +167,13 @@ function addChannels(text) {
 function removeChannel(name) {
   const index = state.channels.indexOf(name);
   const wasActive = state.active.includes(name);
-  const wasFocus = state.focus === name;
+  const { big } = state;
+  const wasStar = state.stars.includes(name);
   const wasChat = state.chat === name;
   state.channels.splice(index, 1);
   if (wasChat) state.chat = null;
+  if (state.chat2 === name) state.chat2 = null;
+  state.stars = state.stars.filter((c) => c !== name);
   if (wasActive) stopWatching(name);
   render();
   toast(`Removed ${name}`, () => {
@@ -169,9 +181,10 @@ function removeChannel(name) {
     state.channels.splice(index, 0, name);
     if (wasActive && state.active.length < MAX_ACTIVE) {
       state.active.push(name);
-      if (wasFocus && !state.focus) state.focus = name;
+      state.big = big;
     }
     if (wasChat) state.chat = name;
+    if (wasStar) state.stars.push(name);
     checkLive(name);
     render();
   });
@@ -179,7 +192,7 @@ function removeChannel(name) {
 
 function stopWatching(name) {
   state.active = state.active.filter((c) => c !== name);
-  if (state.focus === name) state.focus = null;
+  state.big = state.big.filter((c) => c !== name);
   if (audio === name) audio = null;
 }
 
@@ -205,15 +218,66 @@ function moveChannel(name, index) {
 
 function setAudio(name) {
   audio = name;
-  if (name) state.chat = lastHeard = name;
+  if (name) lastHeard = name;
+  if (name && !(splitOn() && state.chat2 === name)) state.chat = name;   // already showing below
   applyAudio();
   render();
+}
+
+/* Layout: how many windows are big, and which. Empty places are filled in list order. */
+function bigNames() {
+  if (state.active.length <= state.bigCount) return [];
+  const chosen = state.big.filter((c) => state.active.includes(c));
+  const rest = state.active.filter((c) => !chosen.includes(c));
+  return [...chosen, ...rest].slice(0, state.bigCount);
+}
+function setBigCount(count) {
+  state.big = bigNames();
+  state.bigCount = count;
+  render();
+}
+function toggleBig(name) {
+  const now = bigNames();
+  if (now.includes(name)) {
+    state.big = now.filter((c) => c !== name);
+    state.bigCount = now.length - 1;
+  } else {
+    state.bigCount = Math.max(1, state.bigCount);
+    state.big = [name, ...now].slice(0, state.bigCount);
+  }
+  render();
+}
+
+/* Favorites open by themselves, once per broadcast, so closing one keeps it closed. */
+function toggleStar(name) {
+  const on = !state.stars.includes(name);
+  state.stars = on ? [...state.stars, name] : state.stars.filter((c) => c !== name);
+  const i = info.get(name);
+  if (on && i?.status === 'live') state.opened[name] = i.since;
+  render();
+  toast(on ? `${name} will open by itself when it goes live` : `${name} won't open by itself anymore`);
+}
+function openFavorite(name, since) {
+  if (!state.stars.includes(name) || Math.abs(since - (state.opened[name] || 0)) < SAME_STREAM_MS) return false;
+  if (!state.active.includes(name) && state.active.length >= MAX_ACTIVE) return false;
+  state.opened[name] = since;
+  save();
+  if (state.active.includes(name)) return false;
+  toggleWatching(name);
+  return true;
+}
+
+function closeEnded(name) {
+  toggleWatching(name);
+  toast(`${name} ended, so its window closed`, () => {
+    if (state.channels.includes(name) && !state.active.includes(name)) toggleWatching(name);
+  }, 'Reopen');
 }
 
 // Clicking a window: hear it and show its chat.
 function selectWindow(name) {
   if (state.tab !== 'chat') { state.tab = 'chat'; render(); }   // phones show one panel at a time
-  if (audio !== name || state.chat !== name) setAudio(name);
+  setAudio(name);
 }
 
 // Two windows trade places. The list follows; channels that aren't playing keep their spot.
@@ -222,8 +286,7 @@ function swapWindows(a, b) {
   if (i < 0 || j < 0) return;
   state.channels[i] = b;
   state.channels[j] = a;
-  if (state.focus === a) state.focus = b;
-  else if (state.focus === b) state.focus = a;
+  state.big = bigNames().map((c) => (c === a ? b : c === b ? a : c));
   render();
 }
 
@@ -231,7 +294,6 @@ function swapWindows(a, b) {
 function watchOnly(names) {
   addToList(names);
   state.active = names.slice(0, MAX_ACTIVE);
-  if (!state.active.includes(state.focus)) state.focus = null;
   if (!state.active.includes(audio)) audio = null;
   if (!state.active.includes(state.chat)) state.chat = null;
   render();
@@ -328,12 +390,18 @@ function makeRow(name) {
   const text = el('span', 'text');
   const line = el('span', 'line');
   const status = el('span', 'state');
-  line.append(el('span', 'name', name), status);
+  const mark = icon('star');
+  mark.classList.add('mark');
+  line.append(el('span', 'name', name), mark, status);
+  const star = el('button', 'star');
+  star.type = 'button';
+  star.append(icon('star'));
+  star.addEventListener('click', () => toggleStar(name));
   const game = el('span', 'game'), title = el('span', 'title');
   text.append(line, game, title);
   pick.append(avatar(name), text);
   pick.addEventListener('click', () => toggleWatching(name));
-  li.append(grip, pick, iconButton('close', `Remove ${name}`, () => removeChannel(name)));
+  li.append(star, grip, pick, iconButton('close', `Remove ${name}`, () => removeChannel(name)));
 
   grip.addEventListener('keydown', (e) => {
     const step = { ArrowUp: -1, ArrowDown: 1 }[e.key];
@@ -366,7 +434,7 @@ function makeRow(name) {
     const others = state.channels.filter((c) => c !== dragged);
     moveChannel(dragged, others.indexOf(name) + (dropAfter(e, li) ? 1 : 0));
   });
-  return { el: li, pick, status, game, title };
+  return { el: li, pick, star, status, game, title };
 }
 
 let dragged = null;
@@ -400,6 +468,10 @@ function updateRow(name) {
   row.el.classList.toggle('live', live);
   row.el.classList.toggle('on', on);
   row.el.classList.toggle('heard', audio === name);
+  const starred = state.stars.includes(name);
+  row.el.classList.toggle('starred', starred);
+  row.star.setAttribute('aria-pressed', starred);
+  setLabel(row.star, starred ? `Stop opening ${name} by itself` : `Open ${name} by itself when it goes live`);
   row.pick.setAttribute('aria-pressed', on);
   row.status.textContent = live ? `Live ${formatUptime(i.since)}`
     : i.status === 'offline' ? 'Offline'
@@ -431,6 +503,9 @@ function renderDock() {
   $('mute').disabled = $('pause').disabled = none;
   $('set-saver').checked = state.saver;
   $('set-hide').checked = state.hideOffline;
+  $('set-close').checked = state.closeEnded;
+  for (const b of document.querySelectorAll('[data-big]')) b.setAttribute('aria-pressed', +b.dataset.big === state.bigCount);
+  for (const b of document.querySelectorAll('[data-chat]')) b.setAttribute('aria-pressed', (b.dataset.chat === 'left') === state.chatLeft);
   $('set-notify').checked = state.notify;
 }
 
@@ -441,10 +516,12 @@ function renderSides() {
     $(side).classList.toggle('collapsed', closed);
     button.setAttribute('aria-expanded', !closed);
     setLabel(button, `${closed ? 'Show' : 'Hide'} ${side}`);
-    const arrow = (side === 'channels') === closed ? 'right' : 'left';
+    const onLeft = (side === 'channels') !== state.chatLeft;
+    const arrow = onLeft === closed ? 'right' : 'left';
     button.querySelector('use').setAttribute('href', '#i-' + arrow);
   }
   $('app').dataset.tab = state.tab;
+  $('app').classList.toggle('chat-left', state.chatLeft);
   for (const button of $('tabs').children) button.setAttribute('aria-pressed', button.dataset.tab === state.tab);
 }
 
@@ -455,17 +532,18 @@ function renderTiles() {
   for (const [name, tile] of tiles) {
     if (!state.active.includes(name)) { tile.el.remove(); tiles.delete(name); }
   }
+  const bigs = bigNames();
   for (const name of state.active) {
     if (!tiles.has(name)) makeTile(name);
     const t = tiles.get(name);
-    const heard = audio === name, big = state.focus === name;
+    const heard = audio === name, big = bigs.includes(name);
     t.el.classList.toggle('audio', heard);
     t.sound.setAttribute('aria-pressed', heard);
     t.sound.querySelector('use').setAttribute('href', heard ? '#i-sound' : '#i-muted');
     setLabel(t.sound, heard ? `Mute ${name}` : `Listen to ${name}`);
     t.focus.setAttribute('aria-pressed', big);
     t.focus.hidden = state.active.length < 2;
-    setLabel(t.focus, big ? 'Back to equal grid' : `Enlarge ${name}`);
+    setLabel(t.focus, big ? `Make ${name} smaller` : `Enlarge ${name}`);
   }
   applyQuality();
   sizeStage();
@@ -478,16 +556,17 @@ function makeTile(name) {
   const bar = el('div', 'bar');
   const video = el('div', 'video');
   const sound = iconButton('muted', '', () => setAudio(audio === name ? null : name));
-  const focus = iconButton('focus', '', () => { state.focus = state.focus === name ? null : name; render(); });
+  const focus = iconButton('focus', '', () => toggleBig(name));
   const game = el('span', 'game', gameLine(info.get(name) || {}));
   const reload = iconButton('refresh', `Reload ${name}`, () => startPlayer(name));
   reload.classList.add('reload');
+  focus.classList.add('focus');
   bar.append(avatar(name), el('span', 'name', name), game, sound, focus, reload,
     iconButton('close', `Close ${name}`, () => toggleWatching(name)));
   box.append(bar, video);
   bar.title = 'Click to listen, drag to swap places';
   enableWindowDrag(name, box, bar);
-  tiles.set(name, { el: box, video, sound, focus, game, player: null, ready: false, setAt: 0, quality: 'auto' });
+  tiles.set(name, { el: box, video, sound, focus, game, player: null, ready: false, setAt: 0, quality: 'auto', openedAt: Date.now() });
   $('grid').append(box);
   sizeStage();
   paused = false;
@@ -591,10 +670,11 @@ function startPlayer(name) {
 }
 
 function applyQuality() {
+  const bigs = bigNames();
   for (const [name, t] of tiles) {
     if (!t.ready) continue;
     let want = 'auto';
-    if (state.saver && name !== audio && name !== state.focus) {
+    if (state.saver && name !== audio && !bigs.includes(name)) {
       const height = (q) => q.height || parseInt(q.name, 10) || 0;
       const all = (t.player.getQualities() || []).filter((q) => q.group !== 'auto' && height(q)).sort((a, b) => height(b) - height(a));
       const low = all.find((q) => height(q) <= 480) || all.at(-1);
@@ -626,7 +706,7 @@ function setVolume(value) {
 
 function toggleMute() {
   if (audio) return setAudio(null);
-  const name = [lastHeard, state.focus, state.chat].find((c) => state.active.includes(c)) || state.active[0];
+  const name = [lastHeard, ...bigNames(), state.chat].find((c) => state.active.includes(c)) || state.active[0];
   if (name) setAudio(name);
 }
 
@@ -666,7 +746,7 @@ function sizeStage() {
   const need = rowCount * (tileW * 9 / 16 + BAR + GAP) + GAP;
   const dock = $('dock').offsetHeight;
   const most = innerHeight * 0.66 - dock;
-  stage.style.height = Math.round(state.focus && n > 1 ? most : Math.min(need, most)) + dock + 'px';
+  stage.style.height = Math.round(bigNames().length ? most : Math.min(need, most)) + dock + 'px';
 }
 addEventListener('resize', () => { sizeStage(); layout(); });
 
@@ -704,15 +784,32 @@ function fitFocus(n, x, y, w, h) {
   return area(options[0]) >= area(options[1]) ? options[0] : options[1];
 }
 
+// Two large streams: try several splits, keeping the pair clearly larger than the rest.
+function fitTwo(n, x, y, w, h) {
+  let best = null, bestScore = -1;
+  for (let share = 0.5; share <= 0.85; share += 0.05) {
+    const mw = w * share, mh = h * share;
+    for (const boxes of [
+      [...fit(2, x, y, mw, h), ...fit(n - 2, x + mw + GAP, y, w - mw - GAP, h)],
+      [...fit(2, x, y, w, mh), ...fit(n - 2, x, y + mh + GAP, w, h - mh - GAP)],
+    ]) {
+      const big = boxes[0].w, small = boxes[2].w;
+      const score = big * big * 2 + small * small * (n - 2) - (big < small * 1.3 ? 1e9 : 0);
+      if (best === null || score > bestScore) { best = boxes; bestScore = score; }
+    }
+  }
+  return best;
+}
+
 function layout() {
   const { clientWidth: W, clientHeight: H } = $('grid');
   const names = state.active.filter((c) => tiles.has(c));
   const n = names.length;
   if (!n || !W || !H) return;
   const area = [GAP, GAP, W - GAP * 2, H - GAP * 2];
-  const focused = n > 1 && names.includes(state.focus);
-  const order = focused ? [state.focus, ...names.filter((c) => c !== state.focus)] : names;
-  const boxes = focused ? fitFocus(n, ...area) : fit(n, ...area);
+  const bigs = bigNames().filter((c) => tiles.has(c));
+  const order = [...bigs, ...names.filter((c) => !bigs.includes(c))];
+  const boxes = n <= bigs.length ? fit(n, ...area) : [fit, fitFocus, fitTwo][bigs.length](n, ...area);
   order.forEach((name, i) => {
     const s = tiles.get(name).el.style, b = boxes[i];
     s.left = b.x + 'px'; s.top = b.y + 'px'; s.width = b.w + 'px'; s.height = b.h + 'px';
@@ -722,9 +819,10 @@ new ResizeObserver(layout).observe($('grid'));
 
 /* ---------- Chat ---------- */
 
-let chatShown = null;
-function renderChat() {
-  const select = $('chat-select');
+const splitOn = () => state.split && !phone.matches;
+const others = (list) => state.channels.filter((c) => !list.includes(c));
+
+function fillChatSelect(select, value) {
   const group = (label, names) => {
     if (!names.length) return [];
     const g = document.createElement('optgroup');
@@ -732,25 +830,38 @@ function renderChat() {
     g.append(...names.map((c) => new Option(c, c)));
     return [g];
   };
-  const others = state.channels.filter((c) => !state.active.includes(c));
-  const key = state.active.join() + '|' + others.join();
+  const rest = others(state.active);
+  const key = state.active.join() + '|' + rest.join();
   if (select.dataset.key !== key) {     // don't rebuild while the dropdown may be open
     select.dataset.key = key;
-    select.replaceChildren(...group('Watching', state.active), ...group('Other channels', others));
+    select.replaceChildren(...group('Watching', state.active), ...group('Other channels', rest));
   }
   select.disabled = !state.channels.length;
-  select.value = state.chat || '';
+  select.value = value || '';
+}
+function showChat(body, name) {
+  if ((body.dataset.channel || '') === (name || '')) return;
+  body.dataset.channel = name || '';
+  body.querySelector('iframe')?.remove();
+  if (!name) return;
+  const frame = document.createElement('iframe');
+  frame.title = `${name} chat`;
+  frame.src = `https://www.twitch.tv/embed/${name}/chat?parent=${encodeURIComponent(location.hostname)}&darkpopout`;
+  body.append(frame);
+}
+
+function renderChat() {
+  const two = splitOn();
+  if (two && !state.chat2) state.chat2 = state.active.find((c) => c !== state.chat) || others([state.chat])[0] || state.chat;
+  fillChatSelect($('chat-select'), state.chat);
+  showChat($('chat-body'), state.chat);
   $('chat-empty').hidden = !!state.chat;
   $('popout').hidden = !state.chat;
   if (state.chat) $('popout').href = `https://www.twitch.tv/popout/${state.chat}/chat?darkpopout`;
-  if (chatShown === state.chat) return;
-  chatShown = state.chat;
-  $('chat-body').querySelector('iframe')?.remove();
-  if (!state.chat) return;
-  const frame = document.createElement('iframe');
-  frame.title = `${state.chat} chat`;
-  frame.src = `https://www.twitch.tv/embed/${state.chat}/chat?parent=${encodeURIComponent(location.hostname)}&darkpopout`;
-  $('chat-body').append(frame);
+  $('split').hidden = two || !state.chat;
+  $('chat2').hidden = !two || !state.chat2;
+  fillChatSelect($('chat2-select'), state.chat2);
+  showChat($('chat2-body'), two ? state.chat2 : null);
 }
 
 /* ---------- Live status (DecAPI) ---------- */
@@ -796,16 +907,24 @@ async function checkLive(name) {
   if (i.busy) return;
   i.busy = true;
   try {
-    const before = i.status;
+    const before = i.known;        // last status that wasn't an error
     const text = await decapi('uptime', name);
     const ms = parseUptime(text);
     if (ms !== null) {
       if (i.status !== 'live') i.detailsAt = 0;
       i.status = 'live';
       i.since = Date.now() - ms;
-      if (before === 'offline') wentLive(name);
+      i.known = 'live';
+      i.endedAt = 0;
+      if (openFavorite(name, i.since) || before === 'offline') wentLive(name);
     } else if (/ is offline$/i.test(text)) {
-      i.status = 'offline';
+      i.status = i.known = 'offline';
+      if (before === 'live') i.endedAt = Date.now();
+      else if (i.endedAt && Date.now() - i.endedAt > ENDED_MS && state.closeEnded
+        && state.active.includes(name) && tiles.get(name)?.openedAt < i.endedAt) {
+        i.endedAt = 0;
+        closeEnded(name);
+      }
     } else {
       i.status = 'error';
       i.message = text || 'DecAPI sent an empty reply.';
@@ -905,6 +1024,16 @@ function setSaver(on) {
 $('saver').addEventListener('click', () => setSaver(!state.saver));
 $('set-saver').addEventListener('change', (e) => setSaver(e.target.checked));
 $('set-hide').addEventListener('change', (e) => { state.hideOffline = e.target.checked; render(); });
+$('set-close').addEventListener('change', (e) => { state.closeEnded = e.target.checked; render(); });
+$('layout').addEventListener('click', (e) => {
+  const { big, chat } = e.target.closest('button')?.dataset || {};
+  if (big) setBigCount(+big);
+  if (chat) { state.chatLeft = chat === 'left'; render(); }
+});
+$('split').addEventListener('click', () => { state.split = true; render(); });
+$('unsplit').addEventListener('click', () => { state.split = false; render(); });
+$('chat2-select').addEventListener('change', (e) => { state.chat2 = e.target.value; render(); });
+phone.addEventListener('change', render);
 $('notify-row').hidden = !('Notification' in window);
 $('set-notify').addEventListener('change', async (e) => {
   let on = e.target.checked;
@@ -1018,10 +1147,11 @@ document.addEventListener('keydown', (e) => {
   const nth = state.active[e.key - 1];
   const run = nth && /^[1-9]$/.test(e.key) ? () => selectWindow(nth) : {
     m: toggleMute, ' ': () => setPaused(!paused), f: toggleFull, l: side('channels'), c: side('chat'),
+    g: () => setBigCount((state.bigCount + 1) % 3),
     '-': step(-0.1), '+': step(0.1), '=': step(0.1),
     e: () => {
-      const name = audio || state.focus || state.active[0];
-      if (name) { state.focus = state.focus === name ? null : name; render(); }
+      const name = audio || bigNames()[0] || state.active[0];
+      if (name) toggleBig(name);
     },
     '/': () => { state.collapsed.channels = false; state.tab = 'channels'; render(); $('name').focus(); },
     '?': () => document.querySelector('[data-open="settings"]').click(),
