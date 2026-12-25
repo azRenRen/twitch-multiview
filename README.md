@@ -1,6 +1,6 @@
 # Twitch Multiview
 
-Watch up to 9 Twitch streams at once. No build step, no Twitch API key.
+Watch up to 9 Twitch and Kick streams at once. No build step, no API keys.
 
 ## Run
 
@@ -15,7 +15,7 @@ Then open <http://localhost:8080>. Use `localhost`, not `127.0.0.1`, and don't o
 
 ## Use
 
-- **Add** channels by name or twitch.tv link. Separate several with spaces or commas.
+- **Add** channels by name or link. Separate several with spaces or commas. For a typed name, pick Twitch or Kick below the box.
 - **Click** a channel to watch it; click again to close it.
 - **Drag** a channel to reorder the list and the grid (or use the arrow keys on its handle).
 - **Click a window** to hear it, mute the others and switch chat to it. The speaker icon does the same, and mutes it again.
@@ -43,6 +43,10 @@ Several tabs can be open at once: they share the list, groups and settings, and 
 which means live, or "<channel> is offline". Anything else shows as "Unknown"; hover to see why.
 Channels are checked every 2 minutes, and requests are capped at 80 a minute to stay under
 DecAPI's limit. Game, title and viewer count are only fetched for live channels.
+
+Kick channels are read from `https://kick.com/api/v2/channels/<channel>`. It works from a web page today, but
+Kick doesn't document it, so it may change. Kick's player can't be controlled from outside: switching its
+sound or pausing reloads that stream, its volume is set inside the player, and data saver doesn't affect it.
 
 DecAPI also reports misspelled or nonexistent channels as "offline", so the app checks the picture
 endpoint too: it answers "User not found", and the channel shows as "Not found".

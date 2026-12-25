@@ -135,6 +135,14 @@ function iconButton(name, label, onClick) {
   b.addEventListener('click', onClick);
   return b;
 }
+// The channel name, followed by its site if that isn't Twitch.
+function nameTag(tag, id) {
+  const e = el(tag, 'name', nameOf(id));
+  if (siteKey(id) === 'twitch') return e;
+  const both = document.createDocumentFragment();
+  both.append(e, el('span', 'site', siteOf(id).name));
+  return both;
+}
 function setLabel(button, label) {
   button.title = label;
   button.setAttribute('aria-label', label);
@@ -223,7 +231,7 @@ function toast(message, undo, label = 'Undo') {
 
 const justAdded = new Set();
 
-function addChannels(text) {
+function addChannels(text, site) {
   const link = parseShared(text);
   if (link) {
     openShared(link);
@@ -232,7 +240,7 @@ function addChannels(text) {
   const parts = text.split(/[\s,]+/).filter(Boolean);
   const bad = [], added = [];
   for (const part of parts) {
-    const name = parseChannel(part);
+    const name = parseChannel(part, site);
     if (!name) { bad.push(part); continue; }
     if (state.channels.includes(name)) continue;
     state.channels.push(name);
@@ -461,7 +469,7 @@ function renderEmpty() {
   const live = state.channels.filter((c) => info.get(c)?.status === 'live');
   const failed = state.channels.filter((c) => info.get(c)?.status === 'error').length;
   const checking = state.channels.some((c) => !info.get(c)?.status);
-  const [title, hint] = !state.channels.length ? ['Add a channel to start', 'Type a name or paste a Twitch link in the channel list.']
+  const [title, hint] = !state.channels.length ? ['Add a channel to start', 'Type a name or paste a link in the channel list.']
     : live.length ? ['Live now', `Pick up to ${MAX_ACTIVE} to watch together.`]
     : checking ? ['Checking who is live', state.channels.length > 60 ? 'A long list can take a minute or two.' : 'This takes a few seconds.']
     : failed === state.channels.length ? ["Can't check who is live", 'The live-status service isn\'t answering. This tries again every 2 minutes. You can still open a channel from the list.']
@@ -476,7 +484,7 @@ function renderEmpty() {
   picks.replaceChildren(...live.map((c) => {
     const li = el('li'), button = el('button');
     button.type = 'button';
-    button.append(avatar(c), el('strong', '', labelOf(c)), el('span', '', gameLine(info.get(c)) || 'Live'));
+    button.append(avatar(c), nameTag('strong', c), el('span', '', gameLine(info.get(c)) || 'Live'));
     button.addEventListener('click', () => toggleWatching(c));
     li.append(button);
     return li;
@@ -514,7 +522,7 @@ function makeRow(name) {
   const status = el('span', 'state');
   const mark = icon('star');
   mark.classList.add('mark');
-  line.append(el('span', 'name', labelOf(name)), mark, status);
+  line.append(nameTag('span', name), mark, status);
   const star = el('button', 'star');
   star.type = 'button';
   star.append(icon('star'));
@@ -624,7 +632,9 @@ function renderDock() {
   const use = (id, name) => $(id).querySelector('use').setAttribute('href', '#i-' + name);
   use('mute', audio ? 'sound' : 'muted');
   setLabel($('mute'), audio ? 'Mute (M)' : 'Unmute (M)');
-  $('volume').disabled = !audio;
+  const own = !!tiles.get(audio)?.player?.ownVolume;
+  $('volume').disabled = !audio || own;
+  $('volume').title = own ? `Change the volume inside ${siteOf(audio).name}'s player` : '';
   if (state.volume) $('volume').value = Math.round(state.volume * 100);
   $('hearing').textContent = audio ? labelOf(audio) : (none ? '' : 'Muted');
   use('pause', paused ? 'play' : 'pause');
@@ -705,7 +715,7 @@ function makeTile(name) {
     if (usingKeys) (tiles.get(next)?.close || rows.get(name)?.pick)?.focus();
   });
   close.classList.add('close');
-  bar.append(avatar(name), el('span', 'name', labelOf(name)), game, sound, focus, reload, close);
+  bar.append(avatar(name), nameTag('span', name), game, sound, focus, reload, close);
   tiles.set(name, { el: box, video, close, sound, focus, game, player: null, ready: false, setAt: 0, limited: false, openedAt: Date.now() });
   paintBar(tiles.get(name), info.get(name) || {});
   $('grid').append(box);
@@ -803,6 +813,7 @@ function startPlayer(name) {
     playing: () => { if (current()) applyQuality(); },
   });
   t.player = player;
+  applyAudio(name);
   if (!player) t.video.append(el('p', '', `${site.name}'s player didn't load. Check your connection or ad blocker, then reload the page.`));
 }
 
@@ -824,6 +835,7 @@ function setPaused(value) {
 
 function setVolume(value) {
   if (!audio) return;
+  if (tiles.get(audio).player?.ownVolume) return toast(`Change the volume inside ${siteOf(audio).name}'s player`);
   state.volume = Math.min(1, Math.max(0.02, value));
   const t = tiles.get(audio);
   t.setAt = Date.now();
@@ -1069,12 +1081,13 @@ document.addEventListener('visibilitychange', () => {
 
 $('add').addEventListener('submit', (e) => {
   e.preventDefault();
-  if (addChannels($('name').value)) $('name').value = '';
+  if (addChannels($('name').value, new FormData($('add')).get('site'))) $('name').value = '';
   $('name').focus();
 });
 $('name').addEventListener('keydown', (e) => { if (e.key === 'Escape') $('name').blur(); });
 $('name').addEventListener('input', () => { $('add-error').hidden = true; });
 $('refresh').addEventListener('click', pollAll);
+$('add').addEventListener('change', (e) => { if (e.target.name === 'site' && !usingKeys) $('name').focus(); });
 $('chat-select').addEventListener('change', (e) => { state.chat = e.target.value; render(); });
 for (const button of document.querySelectorAll('.toggle')) {
   button.addEventListener('click', () => {
@@ -1157,7 +1170,7 @@ function showSide(side, on) {
 
 // A clicked button keeps focus, and Space would press it again instead of pausing.
 function dropFocus() {
-  if (!usingKeys && document.activeElement?.matches('#stage button')) document.activeElement.blur();
+  if (!usingKeys && document.activeElement?.matches('#stage button, #list button:not(.grip)')) document.activeElement.blur();
 }
 document.addEventListener('click', dropFocus);
 for (const dialog of document.querySelectorAll('dialog')) dialog.addEventListener('close', dropFocus);

@@ -18,6 +18,7 @@
      player(box, name, on)
                         -> { play, pause, setMuted, getMuted, setVolume, getVolume, limit }, or null
                         if the site's player didn't load. Calls on.ready() and on.playing().
+                        ownVolume: true means the volume can only be set inside the player.
                         limit(true) caps the quality and returns false if it can't yet. */
 const sites = {};
 
@@ -37,15 +38,16 @@ function cleanId(text) {
 }
 const cleanIds = (list) => [...new Set((Array.isArray(list) ? list : []).map(cleanId).filter(Boolean))];
 
-// A typed name means Twitch; a link can be from any site.
-function parseChannel(text) {
+// A typed name belongs to the chosen site; a link says which site it's from.
+function parseChannel(text, key = 'twitch') {
   const t = text.trim();
   for (const [key, site] of Object.entries(sites)) {
     const name = site.parse(t);
     if (name === null) return null;
     if (name !== undefined) return cleanId(makeId(key, name));
   }
-  return cleanId(t.replace(/^@/, ''));
+  const name = t.replace(/^@/, '');
+  return cleanId(name.includes(':') ? name : makeId(key, name));
 }
 
 /* ---------- Twitch: official player, live status from DecAPI ---------- */
@@ -141,6 +143,89 @@ sites.twitch = {
         p.setQuality(low.group);
         return true;
       },
+    };
+  },
+};
+
+/* ---------- Kick: official player, live status from Kick's own site ---------- */
+
+// Kick's site answers any web page, but this isn't a documented service and may change.
+const kick = (() => {
+  const known = new Map();         // name -> { at, answer }, so status and picture share one request
+  const waiting = [];
+  let running = 0;
+  function pump() {
+    while (waiting.length && running < 4) {
+      running++;
+      waiting.shift()().finally(() => { running--; pump(); });
+    }
+  }
+  async function load(name) {
+    const r = await fetch(`https://kick.com/api/v2/channels/${name}`, { signal: AbortSignal.timeout(15000), cache: 'no-store' });
+    if (r.status === 404) return null;
+    if (!r.ok) throw new Error(`Kick returned ${r.status}`);
+    return r.json();
+  }
+  return (name) => {
+    const k = known.get(name);
+    if (k && Date.now() - k.at < 20000) return k.answer;
+    const answer = new Promise((resolve, reject) => { waiting.push(() => load(name).then(resolve, reject)); });
+    known.set(name, { at: Date.now(), answer });
+    answer.catch(() => known.delete(name));
+    pump();
+    return answer;
+  };
+})();
+
+sites.kick = {
+  name: 'Kick',
+  valid: (name) => /^[a-z0-9_-]{1,40}$/.test(name),
+  parse(text) {
+    const m = text.match(/^(?:https?:\/\/)?(?:www\.|m\.|player\.)?kick\.com\/(?:popout\/)?([^/?#]+)/i);
+    if (!m) return undefined;
+    return /^(categories|category|browse|following|search|video|videos|clips|dashboard|settings|api|about|terms-of-service|privacy-policy)$/i.test(m[1]) ? null : m[1];
+  },
+  chat: (name) => `https://kick.com/popout/${name}/chat`,
+  popout: (name) => `https://kick.com/popout/${name}/chat`,
+
+  async status(name) {
+    const live = (await kick(name))?.livestream;
+    if (!live?.is_live) return null;
+    const since = Date.parse(`${live.start_time || live.created_at}`.replace(' ', 'T') + 'Z');   // given in UTC
+    return {
+      since: since || Date.now(), game: live.categories?.[0]?.name || '', title: live.session_title || '',
+      viewers: live.viewer_count ?? -1,
+    };
+  },
+  async picture(name) {
+    const channel = await kick(name);
+    if (!channel) return null;
+    const url = channel.user?.profile_pic || '';
+    return /^https:\/\/files\.kick\.com\/\S+$/.test(url) ? url : '';
+  },
+
+  // This player takes no commands, only a muted setting in its address. So changing the sound
+  // or pausing loads it again, and its volume can only be set inside the player.
+  player(box, name, on) {
+    const frame = document.createElement('iframe');
+    frame.allow = 'autoplay; fullscreen; encrypted-media';
+    frame.allowFullscreen = true;
+    frame.title = `${name} on Kick`;
+    let muted = true, paused = false;
+    const show = () => {
+      frame.src = paused ? 'about:blank' : `https://player.kick.com/${name}?autoplay=true&muted=${muted}`;
+    };
+    frame.addEventListener('load', () => { if (!paused) { on.ready(); on.playing(); } });
+    show();
+    box.append(frame);
+    return {
+      ownVolume: true,
+      play() { if (paused) { paused = false; show(); } },
+      pause() { if (!paused) { paused = true; show(); } },
+      setMuted(m) { if (muted !== m) { muted = m; if (!paused) show(); } },
+      getMuted: () => muted,
+      setVolume() {}, getVolume: () => null,
+      limit: () => true,
     };
   },
 };

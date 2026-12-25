@@ -11,7 +11,7 @@
 <link rel="apple-touch-icon" href="icon-180.png">
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
 <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Archivo:wdth,wght@100..125,400..700&display=swap">
-<link rel="stylesheet" href="style.css?v=2">
+<link rel="stylesheet" href="style.css?v=3">
 </head>
 <body>
 <svg hidden>
@@ -48,8 +48,12 @@
     </header>
     <div class="body">
       <form id="add">
-        <input id="name" aria-label="Channel name or Twitch link" placeholder="Name or Twitch link" autocomplete="off" autocapitalize="off" spellcheck="false">
+        <input id="name" aria-label="Channel name or link" placeholder="Name or link" autocomplete="off" autocapitalize="off" spellcheck="false">
         <button type="submit">Add</button>
+        <fieldset aria-label="Site for typed names">
+          <label><input type="radio" name="site" value="twitch" checked><span>Twitch</span></label>
+          <label><input type="radio" name="site" value="kick"><span>Kick</span></label>
+        </fieldset>
       </form>
       <p id="add-error" role="alert" hidden></p>
       <ul id="list"></ul>
@@ -133,7 +137,7 @@
 
 <dialog id="settings" aria-labelledby="settings-title">
   <header><h2 id="settings-title">Settings</h2><button class="icon" data-close aria-label="Close"><svg><use href="#i-close"/></svg></button></header>
-  <label class="set"><span><strong>Save data</strong><span>Windows you aren't listening to or enlarging play at up to 480p.</span></span><input type="checkbox" role="switch" id="set-saver"></label>
+  <label class="set"><span><strong>Save data</strong><span>Windows you aren't listening to or enlarging play at up to 480p. Works on Twitch streams.</span></span><input type="checkbox" role="switch" id="set-saver"></label>
   <label class="set"><span><strong>Hide offline channels</strong><span>They come back when they go live.</span></span><input type="checkbox" role="switch" id="set-hide"></label>
   <label class="set"><span><strong>Close ended streams</strong><span>A window closes a few minutes after its stream ends.</span></span><input type="checkbox" role="switch" id="set-close"></label>
   <label class="set" id="notify-row"><span><strong>Go-live notifications</strong><span>Alerts you from other tabs too, while this page stays open.</span></span><input type="checkbox" role="switch" id="set-notify"></label>
@@ -159,7 +163,7 @@
 <div id="toast" role="status" hidden><span></span><button type="button">Undo</button></div>
 
 <script src="https://player.twitch.tv/js/embed/v1.js"></script>
-<script src="sites.js?v=2"></script>
-<script src="app.js?v=2"></script>
+<script src="sites.js?v=3"></script>
+<script src="app.js?v=3"></script>
 </body>
 </html>
