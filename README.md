@@ -46,3 +46,10 @@ DecAPI's limit. Game, title and viewer count are only fetched for live channels.
 
 DecAPI also reports misspelled or nonexistent channels as "offline", so the app checks the picture
 endpoint too: it answers "User not found", and the channel shows as "Not found".
+
+## Adding another site
+
+Everything specific to Twitch is in `sites.js`; the comment at its top lists what a site must provide.
+A Twitch channel is stored as its plain name, any other as `site:name`.
+When you change a script or the stylesheet, raise its `?v=` number in `index.html` so browsers
+don't mix old and new files.

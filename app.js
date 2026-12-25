@@ -5,8 +5,6 @@ const BAR = 36;                    // tile title bar height, matches style.css
 const GAP = 6;
 const POLL_MS = 2 * 60 * 1000;     // DecAPI caches uptime for up to 2 minutes
 const DETAILS_MS = 4 * 60 * 1000;  // and game/title for 3 minutes
-const MAX_PER_MINUTE = 80;         // DecAPI allows 100 requests a minute
-const MAX_PARALLEL = 6;
 const ENDED_MS = 3.5 * 60 * 1000;  // offline this long before its window closes
 const SAME_STREAM_MS = 15 * 60 * 1000;
 const STORE = 'twitch-multiview';
@@ -17,7 +15,6 @@ const phone = matchMedia('(max-width: 900px), (max-width: 1000px) and (max-heigh
 const sideways = matchMedia('(min-width: 560px) and (max-width: 1000px) and (max-height: 500px)');
 
 const $ = (id) => document.getElementById(id);
-const VALID = /^[a-z0-9_]{1,25}$/;
 
 /* ---------- State ---------- */
 
@@ -38,7 +35,7 @@ function readStore() {
 function load(raw) {
   try {
     const s = JSON.parse(raw) || {};
-    const channels = [...new Set((s.channels || []).filter((c) => VALID.test(c)))];
+    const channels = cleanIds(s.channels);
     const has = (c) => channels.includes(c);
     const active = [...new Set((s.active || []).filter(has))].slice(0, MAX_ACTIVE);
     return {
@@ -54,7 +51,7 @@ function load(raw) {
       collapsed: s.collapsed || {},
       tab: s.tab === 'chat' ? 'chat' : 'channels',
       groups: (Array.isArray(s.groups) ? s.groups : [])
-        .map((g) => ({ name: String(g?.name || ''), channels: (g?.channels || []).filter((c) => VALID.test(c)).slice(0, MAX_ACTIVE) }))
+        .map((g) => ({ name: String(g?.name || ''), channels: cleanIds(g?.channels).slice(0, MAX_ACTIVE) }))
         .filter((g) => g.name && g.channels.length),
       seenLive: (s.seenLive || []).filter((c) => active.includes(c)),
       volume: s.volume > 0 && s.volume <= 1 ? s.volume : null,
@@ -150,7 +147,7 @@ try { avatars = JSON.parse(localStorage.getItem(AVATARS)) || {}; } catch { /* st
 
 // A round picture that shows the channel's initial until (or unless) the image loads.
 function avatar(name) {
-  const a = el('span', 'avatar', name.replace(/^_+/, '')[0] || '_');
+  const a = el('span', 'avatar', nameOf(name).replace(/^_+/, '')[0] || '_');
   a.dataset.channel = name;
   a.setAttribute('aria-hidden', 'true');
   paintAvatar(a);
@@ -169,16 +166,16 @@ async function loadAvatar(name) {
   const known = avatars[name];
   if (known && Date.now() - known.at < AVATAR_MS) return;
   try {
-    const url = await decapi('avatar', name);
-    if (/^User not found/i.test(url)) return notFound(name);
-    if (!/^https:\/\/static-cdn\.jtvnw\.net\/\S+$/.test(url)) return;
+    const url = await siteOf(name).picture(nameOf(name));
+    if (url === null) return notFound(name);
+    if (!url) return;
     avatars[name] = { url, at: Date.now() };
     localStorage.setItem(AVATARS, JSON.stringify(avatars));
   } catch { return; }
-  document.querySelectorAll(`.avatar[data-channel="${name}"]`).forEach(paintAvatar);
+  document.querySelectorAll(`.avatar[data-channel="${CSS.escape(name)}"]`).forEach(paintAvatar);
 }
 
-// DecAPI calls a misspelled channel "offline", but it has no picture for it.
+// Channels that don't exist, announced together.
 let missing = [], missingTimer;
 function notFound(name) {
   const i = info.get(name) || {};
@@ -192,7 +189,7 @@ function notFound(name) {
     const names = missing.filter((c) => state.channels.includes(c));
     missing = [];
     if (!names.length) return;
-    toast(`Twitch has no channel called ${new Intl.ListFormat('en', { type: 'disjunction' }).format(names)}. Check the spelling.`,
+    toast(`There's no channel called ${new Intl.ListFormat('en', { type: 'disjunction' }).format(names.map(labelOf))}. Check the spelling.`,
       () => names.forEach((c) => { if (state.channels.includes(c)) dropChannel(c); }), 'Remove');
   }, 1200);
 }
@@ -224,16 +221,7 @@ function toast(message, undo, label = 'Undo') {
 
 /* ---------- Channel actions ---------- */
 
-const NOT_CHANNELS = /^(videos|directory|collections|search|settings|subscriptions|wallet|inventory|drops|downloads|jobs|turbo|store|team|p)$/;
 const justAdded = new Set();
-
-function parseChannel(text) {
-  const t = text.trim().toLowerCase().replace(/^@/, '');
-  const link = t.match(/^(?:https?:\/\/)?(?:www\.|m\.)?twitch\.tv\/(?:(?:popout|embed|moderator)\/)?([^/?#]+)/);
-  const name = link ? link[1] : t;
-  if (link && NOT_CHANNELS.test(name)) return null;
-  return VALID.test(name) ? name : null;
-}
 
 function addChannels(text) {
   const link = parseShared(text);
@@ -255,14 +243,14 @@ function addChannels(text) {
   }
   let error = '';
   if (!parts.length) error = 'Enter a channel name.';
-  else if (bad.length) error = `Not a Twitch channel name: ${bad.join(', ')}`;
+  else if (bad.length) error = `Not a channel name or link: ${bad.join(', ')}`;
   else if (!added.length) error = parts.length > 1 ? 'Those channels are already in your list.' : 'That channel is already in your list.';
   $('add-error').textContent = error;
   $('add-error').hidden = !error;
   render();
   // "bob ross" is two channels to Twitch, so say what was added.
   if (added.length > 1) {
-    const names = added.length > 5 ? `${added.length} channels` : `${added.length} channels: ${added.join(', ')}`;
+    const names = added.length > 5 ? `${added.length} channels` : `${added.length} channels: ${added.map(labelOf).join(', ')}`;
     toast(`Added ${names}`, () => { added.filter((c) => state.channels.includes(c)).forEach(dropChannel); });
   }
   return !error;
@@ -290,7 +278,7 @@ function removeChannel(name) {
   if (wasActive) stopWatching(name);
   render();
   if (usingKeys) (rows.get(next)?.remove || $('name')).focus();
-  toast(`Removed ${name}`, () => {
+  toast(`Removed ${labelOf(name)}`, () => {
     if (state.channels.includes(name)) return;
     state.channels.splice(index, 0, name);
     if (wasActive && state.active.length < MAX_ACTIVE) {
@@ -329,11 +317,11 @@ function moveChannel(name, index) {
   state.channels = state.channels.filter((c) => c !== name);
   state.channels.splice(index, 0, name);
   render();
-  say(`${name}, position ${index + 1} of ${state.channels.length}`);
+  say(`${labelOf(name)}, position ${index + 1} of ${state.channels.length}`);
 }
 
 function setAudio(name) {
-  if (name !== audio) say(name ? `Now hearing ${name}` : 'Muted');
+  if (name !== audio) say(name ? `Now hearing ${labelOf(name)}` : 'Muted');
   audio = name;
   if (name) lastHeard = name;
   if (name && !(splitOn() && state.chat2 === name)) state.chat = name;   // already showing below
@@ -363,7 +351,7 @@ function toggleBig(name) {
     state.bigCount = Math.max(1, state.bigCount);
     state.big = [name, ...now].slice(0, state.bigCount);
   }
-  say(`${name} ${now.includes(name) ? 'made smaller' : 'enlarged'}`);
+  say(`${labelOf(name)} ${now.includes(name) ? 'made smaller' : 'enlarged'}`);
   render();
 }
 
@@ -374,7 +362,7 @@ function toggleStar(name) {
   const i = info.get(name);
   if (on && i?.status === 'live') state.opened[name] = i.since;
   render();
-  toast(on ? `${name} will open by itself when it goes live` : `${name} won't open by itself anymore`);
+  toast(on ? `${labelOf(name)} will open by itself when it goes live` : `${labelOf(name)} won't open by itself anymore`);
 }
 function openFavorite(name, since) {
   if (!state.stars.includes(name) || Math.abs(since - (state.opened[name] || 0)) < SAME_STREAM_MS) return false;
@@ -391,7 +379,7 @@ function closeEnded(name) {
   toggleWatching(name);
   // Don't leave someone in silence while other streams are still playing.
   if (heard && state.active.length) setAudio(bigNames()[0] || state.active[0]);
-  toast(`${name} ended, so its window closed${audio && heard ? `. Now hearing ${audio}` : ''}`, () => {
+  toast(`${labelOf(name)} ended, so its window closed${audio && heard ? `. Now hearing ${labelOf(audio)}` : ''}`, () => {
     if (state.channels.includes(name) && !state.active.includes(name)) toggleWatching(name);
   }, 'Reopen');
 }
@@ -488,7 +476,7 @@ function renderEmpty() {
   picks.replaceChildren(...live.map((c) => {
     const li = el('li'), button = el('button');
     button.type = 'button';
-    button.append(avatar(c), el('strong', '', c), el('span', '', gameLine(info.get(c)) || 'Live'));
+    button.append(avatar(c), el('strong', '', labelOf(c)), el('span', '', gameLine(info.get(c)) || 'Live'));
     button.addEventListener('click', () => toggleWatching(c));
     li.append(button);
     return li;
@@ -517,7 +505,7 @@ function makeRow(name) {
   const li = el('li', 'row');
   const grip = el('button', 'grip');
   grip.type = 'button';
-  setLabel(grip, `Reorder ${name}: drag, or press the up and down arrow keys`);
+  setLabel(grip, `Reorder ${labelOf(name)}: drag, or press the up and down arrow keys`);
   grip.append(icon('grip'));
   const pick = el('button', 'pick');
   pick.type = 'button';
@@ -526,7 +514,7 @@ function makeRow(name) {
   const status = el('span', 'state');
   const mark = icon('star');
   mark.classList.add('mark');
-  line.append(el('span', 'name', name), mark, status);
+  line.append(el('span', 'name', labelOf(name)), mark, status);
   const star = el('button', 'star');
   star.type = 'button';
   star.append(icon('star'));
@@ -535,7 +523,7 @@ function makeRow(name) {
   text.append(line, game, title);
   pick.append(avatar(name), text);
   pick.addEventListener('click', () => toggleWatching(name));
-  const remove = iconButton('close', `Remove ${name}`, () => removeChannel(name));
+  const remove = iconButton('close', `Remove ${labelOf(name)}`, () => removeChannel(name));
   li.append(star, grip, pick, remove);
 
   grip.addEventListener('keydown', (e) => {
@@ -606,7 +594,7 @@ function updateRow(name) {
   const starred = state.stars.includes(name);
   row.el.classList.toggle('starred', starred);
   row.star.setAttribute('aria-pressed', starred);
-  setLabel(row.star, starred ? `Stop opening ${name} by itself` : `Open ${name} by itself when it goes live`);
+  setLabel(row.star, starred ? `Stop opening ${labelOf(name)} by itself` : `Open ${labelOf(name)} by itself when it goes live`);
   row.pick.setAttribute('aria-pressed', on);
   row.status.textContent = live ? `Live ${formatUptime(i.since)}`
     : i.missing ? 'Not found'
@@ -615,8 +603,8 @@ function updateRow(name) {
   row.game.textContent = gameLine(i);
   row.el.hidden = state.hideOffline && i.status === 'offline' && !on;
   row.title.textContent = live ? i.title || '' : '';
-  const detail = live ? i.title : i.missing ? 'Twitch has no channel with this name' : i.status === 'error' ? i.message : row.status.textContent;
-  row.pick.title = detail ? `${name}: ${detail}` : name;
+  const detail = live ? i.title : i.missing ? 'There is no channel with this name' : i.status === 'error' ? i.message : row.status.textContent;
+  row.pick.title = detail ? `${labelOf(name)}: ${detail}` : labelOf(name);
   const t = tiles.get(name);
   if (t) paintBar(t, i);
   const liveCount = state.channels.filter((c) => info.get(c)?.status === 'live').length;
@@ -638,7 +626,7 @@ function renderDock() {
   setLabel($('mute'), audio ? 'Mute (M)' : 'Unmute (M)');
   $('volume').disabled = !audio;
   if (state.volume) $('volume').value = Math.round(state.volume * 100);
-  $('hearing').textContent = audio || (none ? '' : 'Muted');
+  $('hearing').textContent = audio ? labelOf(audio) : (none ? '' : 'Muted');
   use('pause', paused ? 'play' : 'pause');
   setLabel($('pause'), paused ? 'Play all (Space)' : 'Pause all (Space)');
   setLabel($('saver'), state.saver ? 'Data saver is on' : 'Data saver is off');
@@ -687,10 +675,10 @@ function renderTiles() {
     t.el.classList.toggle('audio', heard);
     t.sound.setAttribute('aria-pressed', heard);
     t.sound.querySelector('use').setAttribute('href', heard ? '#i-sound' : '#i-muted');
-    setLabel(t.sound, heard ? `Mute ${name}` : `Listen to ${name}`);
+    setLabel(t.sound, heard ? `Mute ${labelOf(name)}` : `Listen to ${labelOf(name)}`);
     t.focus.setAttribute('aria-pressed', big);
     t.focus.hidden = state.active.length < 2;
-    setLabel(t.focus, big ? `Make ${name} smaller` : `Enlarge ${name}`);
+    setLabel(t.focus, big ? `Make ${labelOf(name)} smaller` : `Enlarge ${labelOf(name)}`);
   }
   applyQuality();
   sizeStage();
@@ -699,26 +687,26 @@ function renderTiles() {
 
 function makeTile(name) {
   const box = el('section', 'tile');
-  box.setAttribute('aria-label', name);
+  box.setAttribute('aria-label', labelOf(name));
   const bar = el('div', 'bar');
   const video = el('div', 'video');
   const sound = iconButton('muted', '', () => setAudio(audio === name ? null : name));
   const focus = iconButton('focus', '', () => toggleBig(name));
   const game = el('span', 'game');
-  const reload = iconButton('refresh', `Reload ${name}`, () => startPlayer(name));
+  const reload = iconButton('refresh', `Reload ${labelOf(name)}`, () => startPlayer(name));
   reload.classList.add('reload');
   focus.classList.add('focus');
   box.append(bar, video);
   bar.title = 'Click to listen, drag to swap places';
   enableWindowDrag(name, box, bar);
-  const close = iconButton('close', `Close ${name}`, () => {
+  const close = iconButton('close', `Close ${labelOf(name)}`, () => {
     const next = neighbor(state.active, name);
     toggleWatching(name);
     if (usingKeys) (tiles.get(next)?.close || rows.get(name)?.pick)?.focus();
   });
   close.classList.add('close');
-  bar.append(avatar(name), el('span', 'name', name), game, sound, focus, reload, close);
-  tiles.set(name, { el: box, video, close, sound, focus, game, player: null, ready: false, setAt: 0, quality: 'auto', openedAt: Date.now() });
+  bar.append(avatar(name), el('span', 'name', labelOf(name)), game, sound, focus, reload, close);
+  tiles.set(name, { el: box, video, close, sound, focus, game, player: null, ready: false, setAt: 0, limited: false, openedAt: Date.now() });
   paintBar(tiles.get(name), info.get(name) || {});
   $('grid').append(box);
   sizeStage();
@@ -803,40 +791,27 @@ function startPlayer(name) {
   t.video.replaceChildren();
   t.player = null;
   t.ready = false;
-  t.quality = 'auto';
-  if (!window.Twitch?.Player) {
-    t.video.append(el('p', '', "Twitch's player script didn't load. Check your connection or ad blocker, then reload the page."));
-    return;
-  }
-  const player = new Twitch.Player(t.video, {
-    channel: name, parent: [location.hostname],
-    width: '100%', height: '100%', autoplay: true, muted: true,
+  t.limited = false;
+  const site = siteOf(name);
+  const current = () => t.player && t.player === player;
+  const player = site.player(t.video, nameOf(name), {
+    ready: () => {
+      if (!current()) return;
+      t.ready = true;
+      applyAudio(name);
+    },
+    playing: () => { if (current()) applyQuality(); },
   });
   t.player = player;
-  player.addEventListener(Twitch.Player.READY, () => {
-    if (t.player !== player) return;
-    t.ready = true;
-    applyAudio(name);
-  });
-  // Twitch only knows the available qualities once video is playing.
-  player.addEventListener(Twitch.Player.PLAYING, () => { if (t.player === player) applyQuality(); });
+  if (!player) t.video.append(el('p', '', `${site.name}'s player didn't load. Check your connection or ad blocker, then reload the page.`));
 }
 
 function applyQuality() {
   const bigs = bigNames();
   for (const [name, t] of tiles) {
     if (!t.ready) continue;
-    let want = 'auto';
-    if (state.saver && name !== audio && !bigs.includes(name)) {
-      const height = (q) => q.height || parseInt(q.name, 10) || 0;
-      const all = (t.player.getQualities() || []).filter((q) => q.group !== 'auto' && height(q)).sort((a, b) => height(b) - height(a));
-      const low = all.find((q) => height(q) <= 480) || all.at(-1);
-      if (!low) continue;          // not known yet
-      want = low.group;
-    }
-    if (t.quality === want) continue;
-    t.quality = want;
-    t.player.setQuality(want);
+    const want = state.saver && name !== audio && !bigs.includes(name);
+    if (t.limited !== want && t.player.limit(want)) t.limited = want;
   }
 }
 
@@ -971,7 +946,7 @@ function fillChatSelect(select, value) {
     if (!names.length) return [];
     const g = document.createElement('optgroup');
     g.label = label;
-    g.append(...names.map((c) => new Option(c, c)));
+    g.append(...names.map((c) => new Option(labelOf(c), c)));
     return [g];
   };
   const rest = others(state.active);
@@ -989,8 +964,8 @@ function showChat(body, name) {
   body.querySelector('iframe')?.remove();
   if (!name) return;
   const frame = document.createElement('iframe');
-  frame.title = `${name} chat`;
-  frame.src = `https://www.twitch.tv/embed/${name}/chat?parent=${encodeURIComponent(location.hostname)}&darkpopout`;
+  frame.title = `${labelOf(name)} chat`;
+  frame.src = siteOf(name).chat(nameOf(name));
   body.append(frame);
 }
 
@@ -1008,49 +983,14 @@ function renderChat() {
   lazyChat($('chat-body'), state.chat);
   $('chat-empty').hidden = !!state.chat;
   $('popout').hidden = !state.chat;
-  if (state.chat) $('popout').href = `https://www.twitch.tv/popout/${state.chat}/chat?darkpopout`;
+  if (state.chat) $('popout').href = siteOf(state.chat).popout(nameOf(state.chat));
   $('split').hidden = two || !state.chat;
   $('chat2').hidden = !two || !state.chat2;
   fillChatSelect($('chat2-select'), state.chat2);
   lazyChat($('chat2-body'), two ? state.chat2 : null);
 }
 
-/* ---------- Live status (DecAPI) ---------- */
-
-const queue = [];
-let running = 0, sent = [], wake = null;
-
-function decapi(endpoint, name) {
-  return new Promise((resolve, reject) => { queue.push({ endpoint, name, resolve, reject }); pump(); });
-}
-function pump() {
-  const now = Date.now();
-  sent = sent.filter((t) => now - t < 60000);
-  while (queue.length && running < MAX_PARALLEL && sent.length < MAX_PER_MINUTE) {
-    const job = queue.shift();
-    running++;
-    sent.push(now);
-    fetch(`https://decapi.me/twitch/${job.endpoint}/${job.name}`, { signal: AbortSignal.timeout(15000), cache: 'no-store' })
-      .then((r) => { if (!r.ok) throw new Error(`DecAPI returned ${r.status}`); return r.text(); })
-      .then((text) => job.resolve(text.trim()), job.reject)
-      .finally(() => { running--; pump(); });
-  }
-  if (queue.length && running < MAX_PARALLEL && !wake) {
-    wake = setTimeout(() => { wake = null; pump(); }, sent[0] + 60050 - now);
-  }
-}
-
-// "3 hours, 12 minutes, 5 seconds" -> milliseconds, or null if the text isn't an uptime.
-const UNIT = { second: 1, minute: 60, hour: 3600, day: 86400, week: 604800, month: 2592000, year: 31536000 };
-function parseUptime(text) {
-  let total = 0;
-  for (const part of text.split(/,\s*/)) {
-    const m = part.match(/^(\d+) (second|minute|hour|day|week|month|year)s?$/);
-    if (!m) return null;
-    total += m[1] * UNIT[m[2]];
-  }
-  return total * 1000;
-}
+/* ---------- Live status ---------- */
 
 async function checkLive(name) {
   const i = info.get(name) || {};
@@ -1060,18 +1000,13 @@ async function checkLive(name) {
   try {
     // The last status that wasn't an error. After a reload, `seenLive` still knows.
     const before = i.known || (state.seenLive.includes(name) ? 'live' : undefined);
-    const text = await decapi('uptime', name);
-    const ms = parseUptime(text);
-    if (ms !== null) {
+    const { since, ...details } = await siteOf(name).status(nameOf(name)) || {};
+    if (since) {
       if (i.status !== 'live') i.detailsAt = 0;
-      i.status = 'live';
-      i.since = Date.now() - ms;
-      i.known = 'live';
-      i.endedAt = 0;
-      i.missing = false;
+      Object.assign(i, details, { status: 'live', known: 'live', since, endedAt: 0, missing: false });
       if (state.active.includes(name) && !state.seenLive.includes(name)) { state.seenLive.push(name); save(); }
       if (openFavorite(name, i.since) || before === 'offline') wentLive(name);
-    } else if (/ is offline$/i.test(text)) {
+    } else {
       i.status = i.known = 'offline';
       if (before === 'live') i.endedAt = Date.now();
       else if (i.endedAt && Date.now() - i.endedAt > ENDED_MS && state.closeEnded
@@ -1079,28 +1014,17 @@ async function checkLive(name) {
         i.endedAt = 0;
         closeEnded(name);
       }
-    } else {
-      i.status = 'error';
-      i.message = text || 'DecAPI sent an empty reply.';
     }
   } catch (e) {
     i.status = 'error';
-    i.message = `Couldn't check live status (${e.message}).`;
+    i.message = `Couldn't check live status: ${e.message}`;
   }
   i.busy = false;
   updateRow(name);
-  if (i.status === 'live' && Date.now() - (i.detailsAt || 0) > DETAILS_MS) {
+  const { details } = siteOf(name);
+  if (details && i.status === 'live' && Date.now() - (i.detailsAt || 0) > DETAILS_MS) {
     i.detailsAt = Date.now();
-    decapi('viewercount', name).then((text) => {
-      if (/^\d+$/.test(text)) { i.viewers = +text; updateRow(name); }
-    }, () => { /* the count is optional */ });
-    for (const field of ['game', 'title']) {
-      decapi(field, name).then((text) => {
-        if (/^(An error occurred|User not found|\[Error from)/.test(text)) return;
-        i[field] = text;
-        updateRow(name);
-      }, () => { i.detailsAt = 0; });
-    }
+    details(nameOf(name), (found) => { Object.assign(i, found); updateRow(name); }).catch(() => { i.detailsAt = 0; });
   }
 }
 
@@ -1113,7 +1037,7 @@ function wentLive(name) {
     const names = newlyLive.filter((c) => state.channels.includes(c));
     newlyLive = [];
     if (!names.length) return;
-    const text = `${new Intl.ListFormat('en').format(names)} ${names.length > 1 ? 'are' : 'is'} live`;
+    const text = `${new Intl.ListFormat('en').format(names.map(labelOf))} ${names.length > 1 ? 'are' : 'is'} live`;
     const waiting = () => names.filter((c) => state.channels.includes(c) && !state.active.includes(c));
     toast(text, waiting().length ? () => waiting().forEach(toggleWatching) : null, 'Watch');
     if (state.notify && document.hidden) notify(text);
@@ -1258,7 +1182,7 @@ function renderGroups() {
     open.type = 'button';
     faces.append(...g.channels.map(avatar));
     open.append(el('strong', '', g.name), faces);
-    open.title = g.channels.join(', ');
+    open.title = g.channels.map(labelOf).join(', ');
     open.addEventListener('click', () => { $('groups').close(); watchOnly(g.channels); });
     li.append(open, iconButton('close', `Delete ${g.name}`, () => {
       const at = state.groups.findIndex((x) => x.name === g.name);
@@ -1316,7 +1240,7 @@ for (const button of document.querySelectorAll('[data-share]')) {
 function parseShared(text) {
   const m = text.match(/#(watch|list)=([^\s#]+)/);
   if (!m) return null;
-  const names = [...new Set(m[2].toLowerCase().split(/,|%2c/).filter((c) => VALID.test(c)))].slice(0, 200);
+  const names = cleanIds(m[2].replace(/%2c/gi, ',').replace(/%3a/gi, ':').split(',')).slice(0, 200);
   return names.length ? { kind: m[1], names } : null;
 }
 function openShared({ kind, names }) {
