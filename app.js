@@ -12,7 +12,9 @@ const SAME_STREAM_MS = 15 * 60 * 1000;
 const STORE = 'twitch-multiview';
 const AVATARS = STORE + '-avatars';
 const AVATAR_MS = 7 * 24 * 60 * 60 * 1000;
-const phone = matchMedia('(max-width: 760px)');
+// One panel at a time, on phones and upright tablets. These two queries match style.css.
+const phone = matchMedia('(max-width: 900px), (max-width: 1000px) and (max-height: 500px)');
+const sideways = matchMedia('(min-width: 560px) and (max-width: 1000px) and (max-height: 500px)');
 
 const $ = (id) => document.getElementById(id);
 const VALID = /^[a-z0-9_]{1,25}$/;
@@ -22,7 +24,7 @@ const VALID = /^[a-z0-9_]{1,25}$/;
 const state = Object.assign(
   { channels: [], active: [], big: [], bigCount: 0, chat: null, chat2: null, split: false,
     chatLeft: false, stars: [], opened: {}, closeEnded: true, collapsed: {}, tab: 'channels',
-    groups: [], volume: null, saver: false, hideOffline: false, notify: false }, load());
+    groups: [], volume: null, saver: false, hideOffline: false, notify: false, seenLive: [] }, load(readStore()));
 let lastHeard = null;              // what M unmutes
 let paused = false;
 let audio = null;                  // always starts silent: browsers block sound before a click
@@ -30,9 +32,12 @@ const info = new Map();            // channel -> { status, since, game, title, .
 const rows = new Map();            // channel -> list row
 const tiles = new Map();           // channel -> { el, player, ... }
 
-function load() {
+function readStore() {
+  try { return localStorage.getItem(STORE); } catch { return null; }
+}
+function load(raw) {
   try {
-    const s = JSON.parse(localStorage.getItem(STORE)) || {};
+    const s = JSON.parse(raw) || {};
     const channels = [...new Set((s.channels || []).filter((c) => VALID.test(c)))];
     const has = (c) => channels.includes(c);
     const active = [...new Set((s.active || []).filter(has))].slice(0, MAX_ACTIVE);
@@ -51,14 +56,66 @@ function load() {
       groups: (Array.isArray(s.groups) ? s.groups : [])
         .map((g) => ({ name: String(g?.name || ''), channels: (g?.channels || []).filter((c) => VALID.test(c)).slice(0, MAX_ACTIVE) }))
         .filter((g) => g.name && g.channels.length),
+      seenLive: (s.seenLive || []).filter((c) => active.includes(c)),
       volume: s.volume > 0 && s.volume <= 1 ? s.volume : null,
       saver: !!s.saver, hideOffline: !!s.hideOffline, notify: !!s.notify,
     };
   } catch { return {}; }
 }
 function save() {
-  try { localStorage.setItem(STORE, JSON.stringify(state)); } catch { /* storage unavailable */ }
+  if (mergeTabs(readStore())) queueMicrotask(render);
+  try {
+    stored = JSON.stringify(state);
+    localStorage.setItem(STORE, stored);
+  } catch { /* storage unavailable */ }
+  base = shared(state);
 }
+
+/* Every open tab saves to the same place. The list, stars, groups and settings are shared;
+   what's playing belongs to each tab. If another tab saved since we last looked, keep both
+   tabs' changes: start from theirs, then redo what changed here since `base`. */
+const shared = ({ channels, stars, groups, opened, closeEnded, hideOffline, notify }) =>
+  structuredClone({ channels, stars, groups, opened, closeEnded, hideOffline, notify });
+const same = (a, b) => JSON.stringify(a) === JSON.stringify(b);
+let stored = readStore();
+let base = shared(state);
+
+function mergeList(mine, old, theirs, id = (x) => x) {
+  if (same(mine, old)) return theirs;
+  if (same(theirs, old)) return mine;
+  const find = (list, x) => list.find((y) => id(y) === id(x));
+  return [
+    ...theirs.filter((x) => find(mine, x) || !find(old, x))
+      .map((x) => { const m = find(mine, x); return m && !same(m, find(old, x)) ? m : x; }),
+    ...mine.filter((x) => !find(old, x) && !find(theirs, x)),
+  ];
+}
+function mergeTabs(raw) {
+  if (!raw || raw === stored) return false;
+  const loaded = load(raw);
+  if (!loaded.channels) return false;
+  stored = raw;
+  const theirs = shared(loaded), before = shared(state);
+  state.channels = mergeList(state.channels, base.channels, theirs.channels);
+  state.stars = mergeList(state.stars, base.stars, theirs.stars).filter((c) => state.channels.includes(c));
+  state.groups = mergeList(state.groups, base.groups, theirs.groups, (g) => g.name.toLowerCase());
+  state.opened = { ...theirs.opened, ...state.opened };
+  for (const c in theirs.opened) state.opened[c] = Math.max(theirs.opened[c], state.opened[c]);
+  for (const key of ['closeEnded', 'hideOffline', 'notify']) if (state[key] === base[key]) state[key] = theirs[key];
+  base = theirs;
+  if (same(before, shared(state))) return false;
+  const listed = (c) => state.channels.includes(c);
+  state.active.filter((c) => !listed(c)).forEach(stopWatching);
+  if (!listed(state.chat)) state.chat = null;
+  if (!listed(state.chat2)) state.chat2 = null;
+  state.channels.filter((c) => !before.channels.includes(c)).forEach((c) => { checkLive(c); loadAvatar(c); });
+  return true;
+}
+addEventListener('storage', (e) => {
+  if (e.key !== STORE || !mergeTabs(e.newValue)) return;
+  render();
+  if ($('groups').open) renderGroups();
+});
 
 function icon(name) {
   const ns = 'http://www.w3.org/2000/svg';
@@ -113,12 +170,41 @@ async function loadAvatar(name) {
   if (known && Date.now() - known.at < AVATAR_MS) return;
   try {
     const url = await decapi('avatar', name);
+    if (/^User not found/i.test(url)) return notFound(name);
     if (!/^https:\/\/static-cdn\.jtvnw\.net\/\S+$/.test(url)) return;
     avatars[name] = { url, at: Date.now() };
     localStorage.setItem(AVATARS, JSON.stringify(avatars));
   } catch { return; }
   document.querySelectorAll(`.avatar[data-channel="${name}"]`).forEach(paintAvatar);
 }
+
+// DecAPI calls a misspelled channel "offline", but it has no picture for it.
+let missing = [], missingTimer;
+function notFound(name) {
+  const i = info.get(name) || {};
+  info.set(name, i);
+  i.missing = true;
+  updateRow(name);
+  if (!justAdded.delete(name)) return;
+  missing.push(name);
+  clearTimeout(missingTimer);
+  missingTimer = setTimeout(() => {
+    const names = missing.filter((c) => state.channels.includes(c));
+    missing = [];
+    if (!names.length) return;
+    toast(`Twitch has no channel called ${new Intl.ListFormat('en', { type: 'disjunction' }).format(names)}. Check the spelling.`,
+      () => names.forEach((c) => { if (state.channels.includes(c)) dropChannel(c); }), 'Remove');
+  }, 1200);
+}
+
+// Tells screen readers about changes that are otherwise only visible.
+function say(text) { $('say').textContent = text; }
+
+// After a keyboard user removes something, focus moves to its neighbor instead of getting lost.
+let usingKeys = false;
+addEventListener('keydown', () => { usingKeys = true; }, true);
+addEventListener('pointerdown', () => { usingKeys = false; }, true);
+const neighbor = (list, name) => list[list.indexOf(name) + 1] || list[list.indexOf(name) - 1];
 
 let toastTimer;
 function toast(message, undo, label = 'Undo') {
@@ -129,43 +215,70 @@ function toast(message, undo, label = 'Undo') {
   button.onclick = () => { box.hidden = true; undo(); };
   box.hidden = false;
   clearTimeout(toastTimer);
-  toastTimer = setTimeout(() => { box.hidden = true; }, 6000);
+  const hide = () => {
+    if (box.contains(document.activeElement)) toastTimer = setTimeout(hide, 2000);
+    else box.hidden = true;
+  };
+  toastTimer = setTimeout(hide, undo ? 10000 : 6000);
 }
 
 /* ---------- Channel actions ---------- */
 
+const NOT_CHANNELS = /^(videos|directory|collections|search|settings|subscriptions|wallet|inventory|drops|downloads|jobs|turbo|store|team|p)$/;
+const justAdded = new Set();
+
 function parseChannel(text) {
   const t = text.trim().toLowerCase().replace(/^@/, '');
-  const link = t.match(/^(?:https?:\/\/)?(?:www\.|m\.)?twitch\.tv\/([^/?#]+)/);
+  const link = t.match(/^(?:https?:\/\/)?(?:www\.|m\.)?twitch\.tv\/(?:(?:popout|embed|moderator)\/)?([^/?#]+)/);
   const name = link ? link[1] : t;
+  if (link && NOT_CHANNELS.test(name)) return null;
   return VALID.test(name) ? name : null;
 }
 
 function addChannels(text) {
+  const link = parseShared(text);
+  if (link) {
+    openShared(link);
+    return true;
+  }
   const parts = text.split(/[\s,]+/).filter(Boolean);
-  const bad = [];
-  let added = 0;
+  const bad = [], added = [];
   for (const part of parts) {
     const name = parseChannel(part);
     if (!name) { bad.push(part); continue; }
     if (state.channels.includes(name)) continue;
     state.channels.push(name);
-    added++;
+    added.push(name);
+    justAdded.add(name);
     checkLive(name);
     loadAvatar(name);
   }
   let error = '';
   if (!parts.length) error = 'Enter a channel name.';
   else if (bad.length) error = `Not a Twitch channel name: ${bad.join(', ')}`;
-  else if (!added) error = parts.length > 1 ? 'Those channels are already in your list.' : 'That channel is already in your list.';
+  else if (!added.length) error = parts.length > 1 ? 'Those channels are already in your list.' : 'That channel is already in your list.';
   $('add-error').textContent = error;
   $('add-error').hidden = !error;
   render();
+  // "bob ross" is two channels to Twitch, so say what was added.
+  if (added.length > 1) {
+    const names = added.length > 5 ? `${added.length} channels` : `${added.length} channels: ${added.join(', ')}`;
+    toast(`Added ${names}`, () => { added.filter((c) => state.channels.includes(c)).forEach(dropChannel); });
+  }
   return !error;
+}
+function dropChannel(name) {
+  state.channels = state.channels.filter((c) => c !== name);
+  state.stars = state.stars.filter((c) => c !== name);
+  if (state.chat === name) state.chat = null;
+  if (state.chat2 === name) state.chat2 = null;
+  stopWatching(name);
+  render();
 }
 
 function removeChannel(name) {
   const index = state.channels.indexOf(name);
+  const next = neighbor(state.channels.filter((c) => c === name || !rows.get(c)?.el.hidden), name);
   const wasActive = state.active.includes(name);
   const { big } = state;
   const wasStar = state.stars.includes(name);
@@ -176,6 +289,7 @@ function removeChannel(name) {
   state.stars = state.stars.filter((c) => c !== name);
   if (wasActive) stopWatching(name);
   render();
+  if (usingKeys) (rows.get(next)?.remove || $('name')).focus();
   toast(`Removed ${name}`, () => {
     if (state.channels.includes(name)) return;
     state.channels.splice(index, 0, name);
@@ -193,6 +307,7 @@ function removeChannel(name) {
 function stopWatching(name) {
   state.active = state.active.filter((c) => c !== name);
   state.big = state.big.filter((c) => c !== name);
+  state.seenLive = state.seenLive.filter((c) => c !== name);
   if (audio === name) audio = null;
 }
 
@@ -214,9 +329,11 @@ function moveChannel(name, index) {
   state.channels = state.channels.filter((c) => c !== name);
   state.channels.splice(index, 0, name);
   render();
+  say(`${name}, position ${index + 1} of ${state.channels.length}`);
 }
 
 function setAudio(name) {
+  if (name !== audio) say(name ? `Now hearing ${name}` : 'Muted');
   audio = name;
   if (name) lastHeard = name;
   if (name && !(splitOn() && state.chat2 === name)) state.chat = name;   // already showing below
@@ -232,7 +349,8 @@ function bigNames() {
   return [...chosen, ...rest].slice(0, state.bigCount);
 }
 function setBigCount(count) {
-  state.big = bigNames();
+  // Going from equal to big starts with the window you hear, then the ones that were big before.
+  state.big = [...new Set([...bigNames(), audio, ...state.big])].filter((c) => state.active.includes(c));
   state.bigCount = count;
   render();
 }
@@ -245,6 +363,7 @@ function toggleBig(name) {
     state.bigCount = Math.max(1, state.bigCount);
     state.big = [name, ...now].slice(0, state.bigCount);
   }
+  say(`${name} ${now.includes(name) ? 'made smaller' : 'enlarged'}`);
   render();
 }
 
@@ -268,8 +387,11 @@ function openFavorite(name, since) {
 }
 
 function closeEnded(name) {
+  const heard = audio === name;
   toggleWatching(name);
-  toast(`${name} ended, so its window closed`, () => {
+  // Don't leave someone in silence while other streams are still playing.
+  if (heard && state.active.length) setAudio(bigNames()[0] || state.active[0]);
+  toast(`${name} ended, so its window closed${audio && heard ? `. Now hearing ${audio}` : ''}`, () => {
     if (state.channels.includes(name) && !state.active.includes(name)) toggleWatching(name);
   }, 'Reopen');
 }
@@ -309,7 +431,10 @@ function sortLiveFirst() {
   const before = [...state.channels];
   const rank = (c) => (info.get(c)?.status === 'live' ? 0 : 1);
   state.channels.sort((a, b) => rank(a) - rank(b));
-  if (before.join() === state.channels.join()) return toast('Live channels are already at the top.');
+  if (before.join() === state.channels.join()) {
+    return toast(state.channels.some((c) => !info.get(c)?.status) ? 'Still checking who is live. Try again in a moment.'
+      : 'Live channels are already at the top.');
+  }
   render();
   toast('Live channels moved to the top', () => {
     // Channels may have been added or removed since.
@@ -323,6 +448,12 @@ function sortLiveFirst() {
 function render() {
   // Grid order follows list order.
   state.active.sort((a, b) => state.channels.indexOf(a) - state.channels.indexOf(b));
+  // Remember which windows are big, so opening another one doesn't take their place.
+  if (state.bigCount) {
+    const chosen = state.big.filter((c) => state.active.includes(c));
+    state.big = [...new Set([...chosen, ...state.active])].slice(0, state.bigCount);
+  }
+  state.seenLive = state.active.filter((c) => state.seenLive.includes(c) || info.get(c)?.status === 'live');
   if (!state.chat) state.chat = state.active[0] || state.channels[0] || null;
   save();
   renderList();
@@ -340,10 +471,13 @@ function renderEmpty() {
   $('stage').classList.toggle('empty', !box.hidden);
   if (box.hidden) return;
   const live = state.channels.filter((c) => info.get(c)?.status === 'live');
+  const failed = state.channels.filter((c) => info.get(c)?.status === 'error').length;
   const checking = state.channels.some((c) => !info.get(c)?.status);
   const [title, hint] = !state.channels.length ? ['Add a channel to start', 'Type a name or paste a Twitch link in the channel list.']
     : live.length ? ['Live now', `Pick up to ${MAX_ACTIVE} to watch together.`]
-    : checking ? ['Checking who is live', 'This takes a few seconds.']
+    : checking ? ['Checking who is live', state.channels.length > 60 ? 'A long list can take a minute or two.' : 'This takes a few seconds.']
+    : failed === state.channels.length ? ["Can't check who is live", 'The live-status service isn\'t answering. This tries again every 2 minutes. You can still open a channel from the list.']
+    : failed ? ['Nobody seems to be live', `${failed} channel${failed > 1 ? 's' : ''} couldn't be checked. This tries again every 2 minutes.`]
     : ['Nobody is live right now', 'This updates every 2 minutes. You can still open an offline channel from the list.'];
   box.querySelector('h2').textContent = title;
   box.querySelector('p').textContent = hint;
@@ -401,7 +535,8 @@ function makeRow(name) {
   text.append(line, game, title);
   pick.append(avatar(name), text);
   pick.addEventListener('click', () => toggleWatching(name));
-  li.append(star, grip, pick, iconButton('close', `Remove ${name}`, () => removeChannel(name)));
+  const remove = iconButton('close', `Remove ${name}`, () => removeChannel(name));
+  li.append(star, grip, pick, remove);
 
   grip.addEventListener('keydown', (e) => {
     const step = { ArrowUp: -1, ArrowDown: 1 }[e.key];
@@ -434,7 +569,7 @@ function makeRow(name) {
     const others = state.channels.filter((c) => c !== dragged);
     moveChannel(dragged, others.indexOf(name) + (dropAfter(e, li) ? 1 : 0));
   });
-  return { el: li, pick, star, status, game, title };
+  return { el: li, pick, star, remove, status, game, title };
 }
 
 let dragged = null;
@@ -474,18 +609,26 @@ function updateRow(name) {
   setLabel(row.star, starred ? `Stop opening ${name} by itself` : `Open ${name} by itself when it goes live`);
   row.pick.setAttribute('aria-pressed', on);
   row.status.textContent = live ? `Live ${formatUptime(i.since)}`
+    : i.missing ? 'Not found'
     : i.status === 'offline' ? 'Offline'
     : i.status === 'error' ? 'Unknown' : 'Checking…';
   row.game.textContent = gameLine(i);
   row.el.hidden = state.hideOffline && i.status === 'offline' && !on;
   row.title.textContent = live ? i.title || '' : '';
-  const detail = live ? i.title : i.status === 'error' ? i.message : row.status.textContent;
+  const detail = live ? i.title : i.missing ? 'Twitch has no channel with this name' : i.status === 'error' ? i.message : row.status.textContent;
   row.pick.title = detail ? `${name}: ${detail}` : name;
   const t = tiles.get(name);
-  if (t) t.game.textContent = row.game.textContent;
+  if (t) paintBar(t, i);
   const liveCount = state.channels.filter((c) => info.get(c)?.status === 'live').length;
   $('count').textContent = state.channels.length ? `${liveCount} live` : '';
   if (!state.active.length) renderEmpty();
+}
+
+// A window whose stream is over must not look like a live one.
+function paintBar(t, i) {
+  const off = i.status === 'offline';
+  t.el.classList.toggle('offline', off);
+  t.game.textContent = off ? 'Offline' : gameLine(i);
 }
 
 function renderDock() {
@@ -522,7 +665,11 @@ function renderSides() {
   }
   $('app').dataset.tab = state.tab;
   $('app').classList.toggle('chat-left', state.chatLeft);
-  for (const button of $('tabs').children) button.setAttribute('aria-pressed', button.dataset.tab === state.tab);
+  $('app').classList.toggle('no-panel', !!state.collapsed.panel);
+  $('panel').setAttribute('aria-expanded', !state.collapsed.panel);
+  setLabel($('panel'), state.collapsed.panel ? 'Show the panel' : 'Hide the panel');
+  $('panel').querySelector('use').setAttribute('href', state.collapsed.panel ? '#i-left' : '#i-right');
+  for (const button of document.querySelectorAll('#tabs [data-tab]')) button.setAttribute('aria-pressed', button.dataset.tab === state.tab);
 }
 
 /* ---------- Streams ---------- */
@@ -557,16 +704,22 @@ function makeTile(name) {
   const video = el('div', 'video');
   const sound = iconButton('muted', '', () => setAudio(audio === name ? null : name));
   const focus = iconButton('focus', '', () => toggleBig(name));
-  const game = el('span', 'game', gameLine(info.get(name) || {}));
+  const game = el('span', 'game');
   const reload = iconButton('refresh', `Reload ${name}`, () => startPlayer(name));
   reload.classList.add('reload');
   focus.classList.add('focus');
-  bar.append(avatar(name), el('span', 'name', name), game, sound, focus, reload,
-    iconButton('close', `Close ${name}`, () => toggleWatching(name)));
   box.append(bar, video);
   bar.title = 'Click to listen, drag to swap places';
   enableWindowDrag(name, box, bar);
-  tiles.set(name, { el: box, video, sound, focus, game, player: null, ready: false, setAt: 0, quality: 'auto', openedAt: Date.now() });
+  const close = iconButton('close', `Close ${name}`, () => {
+    const next = neighbor(state.active, name);
+    toggleWatching(name);
+    if (usingKeys) (tiles.get(next)?.close || rows.get(name)?.pick)?.focus();
+  });
+  close.classList.add('close');
+  bar.append(avatar(name), el('span', 'name', name), game, sound, focus, reload, close);
+  tiles.set(name, { el: box, video, close, sound, focus, game, player: null, ready: false, setAt: 0, quality: 'auto', openedAt: Date.now() });
+  paintBar(tiles.get(name), info.get(name) || {});
   $('grid').append(box);
   sizeStage();
   paused = false;
@@ -740,7 +893,7 @@ setInterval(() => {
 // On phones the stage is only as tall as its streams need, leaving room for the panel below.
 function sizeStage() {
   const n = state.active.length, stage = $('stage');
-  if (!phone.matches || !n) { stage.style.height = ''; return; }
+  if (!phone.matches || sideways.matches || !n || document.body.classList.contains('full')) { stage.style.height = ''; return; }
   const cols = n > 2 ? 2 : 1, rowCount = Math.ceil(n / cols);
   const tileW = (innerWidth - GAP * (cols + 1)) / cols;
   const need = rowCount * (tileW * 9 / 16 + BAR + GAP) + GAP;
@@ -751,12 +904,12 @@ function sizeStage() {
 addEventListener('resize', () => { sizeStage(); layout(); });
 
 // Largest equal 16:9 tiles that fit n streams into a box.
-function fit(n, x, y, w, h) {
+function fit(n, x, y, w, h, maxW = Infinity) {
   let best = { w: 0 };
   for (let cols = 1; cols <= n; cols++) {
     const r = Math.ceil(n / cols);
     const tw = Math.min((w - GAP * (cols - 1)) / cols,
-      ((h - GAP * (r - 1)) / r - BAR) * 16 / 9);
+      ((h - GAP * (r - 1)) / r - BAR) * 16 / 9, maxW);
     if (tw > best.w) best = { w: tw, cols, r };
   }
   if (!best.cols) return Array(n).fill({ x, y, w: 0, h: 0 });
@@ -771,34 +924,25 @@ function fit(n, x, y, w, h) {
   });
 }
 
-// One large stream, the rest in a strip on whichever side uses the space better.
-function fitFocus(n, x, y, w, h) {
-  const share = 0.74;
-  const area = (list) => list.reduce((sum, b) => sum + b.w * b.h, 0);
-  const mainW = Math.min(w * share, (h - BAR) * 16 / 9);
-  const mainH = Math.min(h * share, w * 9 / 16 + BAR);
-  const options = [
-    [...fit(1, x, y, mainW, h), ...fit(n - 1, x + mainW + GAP, y, w - mainW - GAP, h)],
-    [...fit(1, x, y, w, mainH), ...fit(n - 1, x, y + mainH + GAP, w, h - mainH - GAP)],
-  ];
-  return area(options[0]) >= area(options[1]) ? options[0] : options[1];
-}
-
-// Two large streams: try several splits, keeping the pair clearly larger than the rest.
-function fitTwo(n, x, y, w, h) {
-  let best = null, bestScore = -1;
-  for (let share = 0.5; share <= 0.85; share += 0.05) {
-    const mw = w * share, mh = h * share;
-    for (const boxes of [
-      [...fit(2, x, y, mw, h), ...fit(n - 2, x + mw + GAP, y, w - mw - GAP, h)],
-      [...fit(2, x, y, w, mh), ...fit(n - 2, x, y + mh + GAP, w, h - mh - GAP)],
+// One or two big streams with the rest beside or below. Tries many splits and favors the big
+// ones, but counts the small ones too so they stay readable. Big is always clearly bigger.
+function fitBig(big, n, x, y, w, h) {
+  const ratio = big === 1 ? 1.6 : 1.4;
+  const weight = Math.max(1.5, 3.5 - (n - big) * 0.25);   // many small ones need more of the room
+  let best = null, bestScore = -Infinity;
+  for (let share = 0.4; share < 0.9; share += 0.02) {
+    const bw = w * share, bh = h * share;
+    for (const [a, b] of [
+      [[x, y, bw, h], [x + bw + GAP, y, w - bw - GAP, h]],
+      [[x, y, w, bh], [x, y + bh + GAP, w, h - bh - GAP]],
     ]) {
-      const big = boxes[0].w, small = boxes[2].w;
-      const score = big * big * 2 + small * small * (n - 2) - (big < small * 1.3 ? 1e9 : 0);
-      if (best === null || score > bestScore) { best = boxes; bestScore = score; }
+      const bigs = fit(big, ...a);
+      const rest = fit(n - big, ...b, bigs[0].w / ratio);
+      const score = weight * Math.log(bigs[0].w) + Math.log(rest[0].w);
+      if (score > bestScore) { best = [...bigs, ...rest]; bestScore = score; }
     }
   }
-  return best;
+  return best || fit(n, x, y, w, h);
 }
 
 function layout() {
@@ -809,7 +953,7 @@ function layout() {
   const area = [GAP, GAP, W - GAP * 2, H - GAP * 2];
   const bigs = bigNames().filter((c) => tiles.has(c));
   const order = [...bigs, ...names.filter((c) => !bigs.includes(c))];
-  const boxes = n <= bigs.length ? fit(n, ...area) : [fit, fitFocus, fitTwo][bigs.length](n, ...area);
+  const boxes = !bigs.length || n <= bigs.length ? fit(n, ...area) : fitBig(bigs.length, n, ...area);
   order.forEach((name, i) => {
     const s = tiles.get(name).el.style, b = boxes[i];
     s.left = b.x + 'px'; s.top = b.y + 'px'; s.width = b.w + 'px'; s.height = b.h + 'px';
@@ -850,18 +994,25 @@ function showChat(body, name) {
   body.append(frame);
 }
 
+// A hidden chat isn't loaded until it's shown; one that's already loaded stays.
+function lazyChat(body, name) {
+  const visible = phone.matches ? state.tab === 'chat' && !(sideways.matches && state.collapsed.panel) : !state.collapsed.chat;
+  if (visible) showChat(body, name);
+  else if (body.dataset.channel !== name) showChat(body, null);
+}
+
 function renderChat() {
   const two = splitOn();
   if (two && !state.chat2) state.chat2 = state.active.find((c) => c !== state.chat) || others([state.chat])[0] || state.chat;
   fillChatSelect($('chat-select'), state.chat);
-  showChat($('chat-body'), state.chat);
+  lazyChat($('chat-body'), state.chat);
   $('chat-empty').hidden = !!state.chat;
   $('popout').hidden = !state.chat;
   if (state.chat) $('popout').href = `https://www.twitch.tv/popout/${state.chat}/chat?darkpopout`;
   $('split').hidden = two || !state.chat;
   $('chat2').hidden = !two || !state.chat2;
   fillChatSelect($('chat2-select'), state.chat2);
-  showChat($('chat2-body'), two ? state.chat2 : null);
+  lazyChat($('chat2-body'), two ? state.chat2 : null);
 }
 
 /* ---------- Live status (DecAPI) ---------- */
@@ -907,7 +1058,8 @@ async function checkLive(name) {
   if (i.busy) return;
   i.busy = true;
   try {
-    const before = i.known;        // last status that wasn't an error
+    // The last status that wasn't an error. After a reload, `seenLive` still knows.
+    const before = i.known || (state.seenLive.includes(name) ? 'live' : undefined);
     const text = await decapi('uptime', name);
     const ms = parseUptime(text);
     if (ms !== null) {
@@ -916,6 +1068,8 @@ async function checkLive(name) {
       i.since = Date.now() - ms;
       i.known = 'live';
       i.endedAt = 0;
+      i.missing = false;
+      if (state.active.includes(name) && !state.seenLive.includes(name)) { state.seenLive.push(name); save(); }
       if (openFavorite(name, i.since) || before === 'offline') wentLive(name);
     } else if (/ is offline$/i.test(text)) {
       i.status = i.known = 'offline';
@@ -994,13 +1148,14 @@ $('add').addEventListener('submit', (e) => {
   if (addChannels($('name').value)) $('name').value = '';
   $('name').focus();
 });
+$('name').addEventListener('keydown', (e) => { if (e.key === 'Escape') $('name').blur(); });
 $('name').addEventListener('input', () => { $('add-error').hidden = true; });
 $('refresh').addEventListener('click', pollAll);
 $('chat-select').addEventListener('change', (e) => { state.chat = e.target.value; render(); });
 for (const button of document.querySelectorAll('.toggle')) {
   button.addEventListener('click', () => {
-    state.collapsed[button.dataset.side] = !state.collapsed[button.dataset.side];
-    render();
+    if (document.body.classList.contains('full')) showSide(button.dataset.side, false);
+    else { state.collapsed[button.dataset.side] = !state.collapsed[button.dataset.side]; render(); }
   });
 }
 
@@ -1034,6 +1189,8 @@ $('split').addEventListener('click', () => { state.split = true; render(); });
 $('unsplit').addEventListener('click', () => { state.split = false; render(); });
 $('chat2-select').addEventListener('change', (e) => { state.chat2 = e.target.value; render(); });
 phone.addEventListener('change', render);
+sideways.addEventListener('change', render);
+$('panel').addEventListener('click', () => { state.collapsed.panel = !state.collapsed.panel; render(); });
 $('notify-row').hidden = !('Notification' in window);
 $('set-notify').addEventListener('change', async (e) => {
   let on = e.target.checked;
@@ -1057,8 +1214,29 @@ $('full').addEventListener('click', toggleFull);
 document.addEventListener('fullscreenchange', () => {
   const on = !!document.fullscreenElement;
   document.body.classList.toggle('full', on);
+  for (const side of ['channels', 'chat']) $(side).classList.remove('peek');
+  sizeStage();
   setLabel($('full'), on ? 'Leave full screen (F)' : 'Full screen (F)');
 });
+
+// Full screen hides both sides; L, C and / bring one back over it.
+function showSide(side, on) {
+  const full = document.body.classList.contains('full');
+  if (on ?? (full ? !$(side).classList.contains('peek') : state.collapsed[side])) {
+    state.collapsed[side] = false;
+    if (full) $(side).classList.add('peek');
+  } else if (full) $(side).classList.remove('peek');
+  else state.collapsed[side] = true;
+  state.tab = side;
+  render();
+}
+
+// A clicked button keeps focus, and Space would press it again instead of pausing.
+function dropFocus() {
+  if (!usingKeys && document.activeElement?.matches('#stage button')) document.activeElement.blur();
+}
+document.addEventListener('click', dropFocus);
+for (const dialog of document.querySelectorAll('dialog')) dialog.addEventListener('close', dropFocus);
 
 for (const button of document.querySelectorAll('[data-open]')) {
   button.addEventListener('click', () => {
@@ -1083,7 +1261,8 @@ function renderGroups() {
     open.title = g.channels.join(', ');
     open.addEventListener('click', () => { $('groups').close(); watchOnly(g.channels); });
     li.append(open, iconButton('close', `Delete ${g.name}`, () => {
-      const at = state.groups.indexOf(g);
+      const at = state.groups.findIndex((x) => x.name === g.name);
+      if (at < 0) return renderGroups();
       state.groups.splice(at, 1);
       save();
       renderGroups();
@@ -1094,15 +1273,24 @@ function renderGroups() {
   }));
   const none = !state.active.length;
   $('group-form').hidden = none;
-  $('group-hint').hidden = !none;
-  $('group-hint').textContent = 'Open some streams first, then save them here.';
+  askReplace(null);
+  if (none) $('group-hint').textContent = 'Open some streams first, then save them here.';
 }
+// Saving under a name that's taken asks first: the button turns into Replace.
+let replacing = null;
+function askReplace(name) {
+  replacing = name;
+  $('group-hint').textContent = name ? `You already have a group called ${name}. Replace it, or type another name.` : '';
+  $('group-form').querySelector('button').textContent = name ? 'Replace' : 'Save';
+}
+$('group-name').addEventListener('input', () => { if (replacing) askReplace(null); });
 $('group-form').addEventListener('submit', (e) => {
   e.preventDefault();
   const name = $('group-name').value.trim();
   if (!name) return;
   const group = { name, channels: [...state.active] };
   const at = state.groups.findIndex((g) => g.name.toLowerCase() === name.toLowerCase());
+  if (at >= 0 && replacing !== state.groups[at].name) return askReplace(state.groups[at].name);
   if (at >= 0) state.groups[at] = group; else state.groups.push(group);
   $('group-name').value = '';
   save();
@@ -1125,16 +1313,42 @@ for (const button of document.querySelectorAll('[data-share]')) {
 }
 
 // Shared links: #watch=a,b opens those streams, #list=a,b adds channels.
+function parseShared(text) {
+  const m = text.match(/#(watch|list)=([^\s#]+)/);
+  if (!m) return null;
+  const names = [...new Set(m[2].toLowerCase().split(/,|%2c/).filter((c) => VALID.test(c)))].slice(0, 200);
+  return names.length ? { kind: m[1], names } : null;
+}
+function openShared({ kind, names }) {
+  if (kind === 'list') {
+    const added = addToList(names);
+    render();
+    return toast(added ? `Added ${added} channel${added > 1 ? 's' : ''} to your list` : 'Those channels are already in your list');
+  }
+  const { channels, active, big, chat } = structuredClone({ ...state });
+  const heard = audio;
+  watchOnly(names);
+  const text = names.length > MAX_ACTIVE ? `Opened the first ${MAX_ACTIVE} of ${names.length} streams` : 'Opened the shared streams';
+  const lost = active.some((c) => !state.active.includes(c));
+  if (!lost && names.length <= MAX_ACTIVE) return;
+  toast(text, lost ? () => {
+    const fresh = names.filter((c) => !channels.includes(c));
+    state.channels = state.channels.filter((c) => !fresh.includes(c));
+    state.stars = state.stars.filter((c) => !fresh.includes(c));
+    state.active = active.filter((c) => state.channels.includes(c));
+    state.big = big;
+    state.chat = state.channels.includes(chat) ? chat : null;
+    if (!state.channels.includes(state.chat2)) state.chat2 = null;
+    audio = state.active.includes(heard) ? heard : null;
+    render();
+    applyAudio();
+  } : null);
+}
 function openLink() {
-  const m = location.hash.match(/^#(watch|list)=(.+)$/);
-  if (!m) return;
+  const link = parseShared(location.hash);
+  if (!link) return;
   history.replaceState(null, '', location.pathname + location.search);
-  const names = [...new Set(m[2].toLowerCase().split(/,|%2c/i).filter((c) => VALID.test(c)))].slice(0, 200);
-  if (!names.length) return;
-  if (m[1] === 'watch') return watchOnly(names);
-  const added = addToList(names);
-  render();
-  toast(added ? `Added ${added} channel${added > 1 ? 's' : ''} to your list` : 'Those channels are already in your list');
+  openShared(link);
 }
 addEventListener('hashchange', openLink);
 
@@ -1142,18 +1356,26 @@ document.addEventListener('keydown', (e) => {
   if (e.ctrlKey || e.metaKey || e.altKey || e.defaultPrevented || document.querySelector('dialog[open]')) return;
   if (e.target.closest?.('input:not([type="range"]), select, textarea')) return;
   if (e.key === ' ' && e.target.closest?.('button, a')) return;   // space presses the focused button
-  const side = (name) => () => { state.collapsed[name] = !state.collapsed[name]; state.tab = name; render(); };
-  const step = (by) => () => setVolume((state.volume ?? 0.5) + by);
+  const side = (name) => () => showSide(name);
+  // Smaller steps when it's already quiet.
+  const step = (sign) => () => {
+    const now = state.volume ?? 0.5;
+    setVolume(now + sign * (now < 0.1 || (now <= 0.101 && sign < 0) ? 0.02 : 0.1));
+  };
   const nth = state.active[e.key - 1];
   const run = nth && /^[1-9]$/.test(e.key) ? () => selectWindow(nth) : {
     m: toggleMute, ' ': () => setPaused(!paused), f: toggleFull, l: side('channels'), c: side('chat'),
     g: () => setBigCount((state.bigCount + 1) % 3),
-    '-': step(-0.1), '+': step(0.1), '=': step(0.1),
+    '-': step(-1), '+': step(1), '=': step(1),
+    z: () => {
+      const button = $('toast').querySelector('button');
+      if (!$('toast').hidden && !button.hidden && button.textContent === 'Undo') button.click();
+    },
     e: () => {
       const name = audio || bigNames()[0] || state.active[0];
       if (name) toggleBig(name);
     },
-    '/': () => { state.collapsed.channels = false; state.tab = 'channels'; render(); $('name').focus(); },
+    '/': () => { state.collapsed.panel = false; showSide('channels', true); $('name').focus(); },
     '?': () => document.querySelector('[data-open="settings"]').click(),
   }[e.key.toLowerCase()];
   if (!run) return;

@@ -31,9 +31,11 @@ Then open <http://localhost:8080>. Use `localhost`, not `127.0.0.1`, and don't o
 - **Go-live alerts** appear when a listed channel comes online; turn on browser notifications in Settings.
 - **Keyboard shortcuts** are listed in Settings (press `?`).
 
-On a phone, streams stay on top and the tabs below switch between the channel list and chat.
+On a phone or an upright tablet, streams stay on top and the tabs below switch between the channel list and chat.
+Turn a phone sideways and the panel moves beside the streams; the arrow hides it.
 
 Your list and layout are saved in the browser. Streams always start muted.
+Several tabs can be open at once: they share the list, groups and settings, and each keeps its own windows.
 
 ## How live status works
 
@@ -42,4 +44,5 @@ which means live, or "<channel> is offline". Anything else shows as "Unknown"; h
 Channels are checked every 2 minutes, and requests are capped at 80 a minute to stay under
 DecAPI's limit. Game, title and viewer count are only fetched for live channels.
 
-DecAPI also reports misspelled or nonexistent channels as "offline".
+DecAPI also reports misspelled or nonexistent channels as "offline", so the app checks the picture
+endpoint too: it answers "User not found", and the channel shows as "Not found".

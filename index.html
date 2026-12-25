@@ -78,6 +78,7 @@
   <nav id="tabs" aria-label="Panel">
     <button type="button" data-tab="channels">Channels</button>
     <button type="button" data-tab="chat">Chat</button>
+    <button type="button" class="icon" id="panel"><svg><use href="#i-right"/></svg></button>
   </nav>
 
   <aside id="chat" class="side" aria-label="Chat">
@@ -121,7 +122,7 @@
     <input id="group-name" aria-label="Group name" placeholder="Name this group" maxlength="40" autocomplete="off" required>
     <button type="submit" class="solid">Save</button>
   </form>
-  <p id="group-hint"></p>
+  <p id="group-hint" role="status"></p>
 </dialog>
 
 <dialog id="share" aria-labelledby="share-title">
@@ -148,11 +149,13 @@
       <div><dt>F</dt><dd>Full screen</dd></div>
       <div><dt>L / C</dt><dd>Show or hide list, chat</dd></div>
       <div><dt>/</dt><dd>Add a channel</dd></div>
+      <div><dt>Z</dt><dd>Undo, while a message offers it</dd></div>
     </dl>
     <p>After clicking inside a player, click a title bar first so the keys reach this page.</p>
   </section>
 </dialog>
 
+<div id="say" class="unseen" role="status"></div>
 <div id="toast" role="status" hidden><span></span><button type="button">Undo</button></div>
 
 <script src="https://player.twitch.tv/js/embed/v1.js"></script>
