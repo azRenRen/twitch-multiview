@@ -34,7 +34,8 @@ Then open <http://localhost:8080>. Use `localhost`, not `127.0.0.1`, and don't o
 - **Keyboard shortcuts** are listed in Settings (press `?`).
 
 On a phone or an upright tablet, streams stay on top and the tabs below switch between the channel list and chat.
-Turn a phone sideways and the panel moves beside the streams; the arrow hides it.
+Turn a phone sideways, or use full screen, and video fills the screen. Tap a video or the dots at the right edge
+to show the controls for a moment; the arrow at the bottom right brings back channels and chat.
 
 Your list and layout are saved in the browser. Streams always start muted.
 Several tabs can be open at once: they share the list, groups and settings, and each keeps its own windows.

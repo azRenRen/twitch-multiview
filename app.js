@@ -1,8 +1,8 @@
 'use strict';
 
 const MAX_ACTIVE = 9;
-const BAR = 36;                    // tile title bar height, matches style.css
-const GAP = 6;
+let BAR = 36;                      // tile title bar height, matches style.css
+let GAP = 6;
 const POLL_MS = 2 * 60 * 1000;     // DecAPI caches uptime for up to 2 minutes
 const DETAILS_MS = 4 * 60 * 1000;  // and game/title for 3 minutes
 const ENDED_MS = 3.5 * 60 * 1000;  // offline this long before its window closes
@@ -346,6 +346,7 @@ function toggleWatching(name) {
     toast(`You can watch ${MAX_ACTIVE} streams at once. Close one first.`);
     return;
   } else {
+    if (!state.active.length) state.collapsed.panel = false;   // stay in the list to pick more
     state.active.push(name);
     if (!state.active.includes(state.chat)) state.chat = name;
   }
@@ -856,17 +857,44 @@ function renderSides() {
   $('reset-sizes').hidden = !Object.keys(state.sizes).length;
   $('app').dataset.tab = state.tab;
   $('app').classList.toggle('chat-left', state.chatLeft);
-  $('app').classList.toggle('no-panel', !!state.collapsed.panel);
-  $('panel').setAttribute('aria-expanded', !state.collapsed.panel);
-  setLabel($('panel'), state.collapsed.panel ? 'Show the panel' : 'Hide the panel');
-  $('panel').querySelector('use').setAttribute('href', state.collapsed.panel ? '#i-left' : '#i-right');
+  const hidden = panelHidden();
+  $('app').classList.toggle('no-panel', hidden);
+  $('panel').setAttribute('aria-expanded', !hidden);
+  setLabel($('panel'), hidden ? 'Show channels and chat' : 'Fill the screen with video');
+  $('panel').querySelector('use').setAttribute('href', hidden ? '#i-left' : '#i-right');
   for (const button of document.querySelectorAll('#tabs [data-tab]')) button.setAttribute('aria-pressed', button.dataset.tab === state.tab);
 }
 
 /* ---------- Streams ---------- */
 
+/* On a phone turned sideways, or in full screen, video fills everything. Title bars and the
+   bottom bar show for a moment on a tap, over the video instead of shrinking it. */
+const panelHidden = () => !!state.collapsed.panel && state.active.length > 0;
+function updateCinema() {
+  const on = phone.matches && state.active.length > 0
+    && (document.body.classList.contains('full') || (sideways.matches && panelHidden()));
+  BAR = on ? 0 : 36;
+  GAP = on ? 2 : 6;
+  if (document.body.classList.toggle('cinema', on) !== !!updateCinema.was) {
+    updateCinema.was = on;
+    if (on) showControls();
+  }
+}
+let controlsTimer;
+function showControls() {
+  document.body.classList.add('controls');
+  clearTimeout(controlsTimer);
+  controlsTimer = setTimeout(() => {
+    if (document.querySelector('dialog[open]') || $('grid').classList.contains('busy')) showControls();
+    else document.body.classList.remove('controls');
+  }, 4000);
+}
+$('reveal').addEventListener('click', showControls);
+addEventListener('pointerdown', () => { if (document.body.matches('.cinema.controls')) showControls(); }, true);
+
 // Tiles are positioned with CSS and never moved in the DOM: moving an iframe reloads it.
 function renderTiles() {
+  updateCinema();
   for (const [name, tile] of tiles) {
     if (state.active.includes(name)) continue;
     tile.player?.close?.();
@@ -993,9 +1021,13 @@ setInterval(() => {
   if (navigator.userActivation && !navigator.userActivation.isActive) return;  // not a real click
   const hit = [...tiles].find(([, t]) => t.video.contains(frame));
   if (!hit) return;
+  const cinema = document.body.classList.contains('cinema');
+  if (cinema) showControls();
   // Let the click finish first, so pressing Twitch's own unmute button isn't undone.
   setTimeout(() => {
-    if (tiles.get(hit[0]) === hit[1] && document.activeElement === frame) selectWindow(hit[0]);
+    if (tiles.get(hit[0]) !== hit[1] || document.activeElement !== frame) return;
+    if (!cinema || !isHeard(hit[0])) selectWindow(hit[0]);
+    if (cinema) frame.blur();      // so the next tap is noticed too
   }, 400);
 }, 150);
 
@@ -1142,7 +1174,7 @@ function sizeStage() {
   const most = innerHeight * 0.66 - dock;
   stage.style.height = Math.round(bigNames().length ? most : Math.min(need, most)) + dock + 'px';
 }
-addEventListener('resize', () => { sizeStage(); layout(); });
+addEventListener('resize', () => { updateCinema(); sizeStage(); layout(); });
 
 // Largest equal 16:9 tiles that fit n streams into a box.
 function fit(n, x, y, w, h, maxW = Infinity) {
@@ -1330,7 +1362,7 @@ function showChat(body, name) {
 
 // A hidden chat isn't loaded until it's shown; one that's already loaded stays.
 function lazyChat(body, name) {
-  const visible = phone.matches ? state.tab === 'chat' && !(sideways.matches && state.collapsed.panel) : !state.collapsed.chat;
+  const visible = phone.matches ? state.tab === 'chat' && !(sideways.matches && panelHidden()) : !state.collapsed.chat;
   if (visible) showChat(body, name);
   else if (body.dataset.channel !== name) showChat(body, null);
 }
@@ -1491,8 +1523,13 @@ $('split').addEventListener('click', () => { state.split = true; render(); });
 $('unsplit').addEventListener('click', () => { state.split = false; render(); });
 $('chat2-select').addEventListener('change', (e) => { state.chat2 = e.target.value; render(); });
 phone.addEventListener('change', render);
-sideways.addEventListener('change', render);
-$('panel').addEventListener('click', () => { state.collapsed.panel = !state.collapsed.panel; render(); });
+// Turning the phone sideways always starts with video only.
+sideways.addEventListener('change', () => {
+  if (sideways.matches) state.collapsed.panel = true;
+  render();
+});
+if (sideways.matches) state.collapsed.panel = true;
+$('panel').addEventListener('click', () => { state.collapsed.panel = !panelHidden(); render(); });
 $('notify-row').hidden = !('Notification' in window);
 $('set-notify').addEventListener('change', async (e) => {
   let on = e.target.checked;
@@ -1517,7 +1554,7 @@ document.addEventListener('fullscreenchange', () => {
   const on = !!document.fullscreenElement;
   document.body.classList.toggle('full', on);
   for (const side of ['channels', 'chat']) $(side).classList.remove('peek');
-  sizeStage();
+  render();
   setLabel($('full'), on ? 'Leave full screen (F)' : 'Full screen (F)');
 });
 

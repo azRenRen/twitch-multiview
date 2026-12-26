@@ -323,4 +323,18 @@ dd { margin: 0; color: var(--soft); }
   .no-panel #tabs { grid-row: 1 / 3; border: 0; }
   #stage-empty { flex: 1; min-height: 0; }
 }
+/* Video only, on phones: the controls lie over it and come and go. */
+#reveal { display: none; }
+.cinema #reveal { position: fixed; z-index: 3; right: 6px; top: calc(50% - 24px); display: grid; place-items: center; width: 44px; height: 48px; border: 0; border-radius: 10px; background: #18181b99; color: var(--text); }
+.cinema #reveal svg { width: 22px; height: 22px; stroke-width: 2.6; }
+.cinema.controls #reveal { display: none; }
+.cinema #app.no-panel { grid-template-columns: minmax(0, 1fr) 0; }
+.cinema .tile { border-radius: 0; }
+.cinema .bar { position: absolute; z-index: 1; inset: 0 0 auto; background: var(--raised); }
+.cinema .audio .bar { background: var(--air); }
+.cinema #dock { position: absolute; z-index: 2; inset: auto 0 0; background: #0b0b0ce6; }
+.cinema #app.no-panel #tabs { position: fixed; z-index: 3; right: 0; bottom: 0; width: 48px; height: 48px; background: none; }
+.cinema .no-panel #dock { padding-right: 52px; }
+.cinema:not(.controls) :is(.bar, #dock, #tabs) { visibility: hidden; }
+@container (max-width: 400px) { .cinema .notice { inset: 0; padding-top: 36px; } }
 @media (prefers-reduced-motion: no-preference) { button, .row, .bar { transition: background-color .12s, color .12s; } }
