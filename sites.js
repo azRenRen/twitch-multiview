@@ -339,7 +339,7 @@ sites.yt = {
     const run = (fn) => { if (ready && !closed) fn(); };
     return {
       play: () => run(() => p.playVideo()), pause: () => run(() => p.pauseVideo()),
-      setMuted: (m) => run(() => (m ? p.mute() : p.unMute())), getMuted: () => p.isMuted(),
+      setMuted: (m) => run(() => (m ? p.mute() : p.unMute())), getMuted: () => ready && p.isMuted(),
       setVolume: (v) => run(() => p.setVolume(Math.round(v * 100))), getVolume: () => p.getVolume() / 100,
       limit: () => true,           // YouTube already fits the quality to the window's size
       close() { closed = true; youtubeOpen.delete(id); },

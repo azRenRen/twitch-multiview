@@ -1114,6 +1114,8 @@ function applyAudio(only) {
 // Follow mute and volume changes made with Twitch's own player controls.
 setInterval(() => {
   for (const [name, t] of tiles) {
+    // A starting player resets its own sound, so correct it until it reports ready.
+    if (!t.ready && t.player && isHeard(name) && t.player.getMuted()) applyAudio(name);
     if (!t.ready || Date.now() - t.setAt < 2500) continue;
     const muted = t.player.getMuted();
     if (muted === isHeard(name)) return toggleSound(name);
