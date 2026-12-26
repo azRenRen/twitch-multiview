@@ -26,6 +26,7 @@ Then open <http://localhost:8080>. Use `localhost`, not `127.0.0.1`, and don't o
 - **Bottom bar:** volume, pause all, data saver, full screen, groups, share and settings.
 - **Star** a channel and it opens by itself when it goes live, once per broadcast.
 - **Layout** (`G`): equal windows, one big or two big. On a computer, chat can sit on either side and split in two.
+- **Resize:** drag the line beside the big windows, the edges of the channel list and chat, or the line between two chats. Double-click a line to go back to automatic.
 - **Ended streams** say so on their window and offer a live channel from your list to take its place. They close after a few minutes unless you tap Keep, or turn this off in Settings.
 - **Groups** save the open windows under a name, with their order, layout, sound, volume and chats, and bring it all back in one tap.
 - **Share** makes a link to what's on screen, or to your whole list for copying it to another device.

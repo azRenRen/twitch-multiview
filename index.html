@@ -11,7 +11,7 @@
 <link rel="apple-touch-icon" href="icon-180.png">
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
 <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Archivo:wdth,wght@100..125,400..700&display=swap">
-<link rel="stylesheet" href="style.css?v=7">
+<link rel="stylesheet" href="style.css?v=8">
 </head>
 <body>
 <svg hidden>
@@ -61,11 +61,12 @@
       <ul id="list"></ul>
       <p id="list-empty">Add a channel to start your list.</p>
     </div>
+    <div id="size-channels" class="divider" data-dir="row" role="separator" aria-orientation="vertical" tabindex="0" aria-label="Width of the channel list" title="Drag to resize, double-click to reset"></div>
   </aside>
 
   <main id="stage" aria-label="Streams">
     <div id="notice" role="alert" hidden></div>
-    <div id="grid"></div>
+    <div id="grid"><div id="divide" class="divider" role="separator" tabindex="0" aria-label="Size of the big windows" title="Drag to resize, double-click to reset" hidden></div></div>
     <div id="stage-empty"><h2></h2><p></p><ul id="picks"></ul></div>
     <div id="dock" role="toolbar" aria-label="Playback">
       <button class="icon" id="mute"><svg><use href="#i-muted"/></svg></button>
@@ -96,7 +97,9 @@
       <a class="icon" id="popout" target="_blank" rel="noopener" title="Open this chat in its own window" aria-label="Open this chat in its own window"><svg><use href="#i-popout"/></svg></a>
     </header>
     <div class="body" id="chat-body"><p id="chat-empty">Chat appears here once you add a channel.</p></div>
+    <div id="size-chat" class="divider" data-dir="row" role="separator" aria-orientation="vertical" tabindex="0" aria-label="Width of the chat" title="Drag to resize, double-click to reset"></div>
     <div id="chat2" hidden>
+      <div id="size-chat2" class="divider" data-dir="col" role="separator" aria-orientation="horizontal" tabindex="0" aria-label="Height of the second chat" title="Drag to resize, double-click to reset"></div>
       <header>
         <select id="chat2-select" aria-label="Second chat channel"></select>
         <button class="icon" id="unsplit" title="Close the second chat" aria-label="Close the second chat"><svg><use href="#i-close"/></svg></button>
@@ -119,6 +122,8 @@
       <button type="button" data-chat="left"><svg class="pic" viewBox="0 0 64 40" aria-hidden="true"><rect x="3" y="3" width="13" height="34" rx="2"/><rect x="19" y="3" width="42" height="34" rx="2"/></svg><span>On the left</span></button>
     </div>
   </section>
+  <p id="size-hint">Drag the line beside the big windows to resize them.<span class="desk"> You can also drag the edges of the channel list and chat.</span></p>
+  <button type="button" id="reset-sizes" class="choice" hidden><strong>Reset sizes</strong></button>
 </dialog>
 
 <dialog id="sound" aria-labelledby="sound-title">
@@ -173,7 +178,7 @@
 <div id="toast" role="status" hidden><span></span><button type="button">Undo</button></div>
 
 <script src="https://player.twitch.tv/js/embed/v1.js"></script>
-<script src="sites.js?v=7"></script>
-<script src="app.js?v=7"></script>
+<script src="sites.js?v=8"></script>
+<script src="app.js?v=8"></script>
 </body>
 </html>

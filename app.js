@@ -21,7 +21,7 @@ const $ = (id) => document.getElementById(id);
 const state = Object.assign(
   { channels: [], active: [], big: [], bigCount: 0, chat: null, chat2: null, split: false,
     chatLeft: false, stars: [], opened: {}, closeEnded: true, collapsed: {}, tab: 'channels',
-    groups: [], volume: null, mix: false, volumes: {}, saver: false, hideOffline: false, notify: false, seenLive: [] }, load(readStore()));
+    groups: [], volume: null, mix: false, volumes: {}, sizes: {}, saver: false, hideOffline: false, notify: false, seenLive: [] }, load(readStore()));
 let lastHeard = [];                // what M unmutes
 let paused = false;
 let audio = null;                  // always starts silent: browsers block sound before a click
@@ -56,12 +56,18 @@ function load(raw) {
       seenLive: (s.seenLive || []).filter((c) => active.includes(c)),
       volume: s.volume > 0 && s.volume <= 1 ? s.volume : null,
       mix: !!s.mix, volumes: cleanVolumes(s.volumes, has),
+      sizes: cleanSizes(s.sizes),
       saver: !!s.saver, hideOffline: !!s.hideOffline, notify: !!s.notify,
     };
   } catch { return {}; }
 }
 function cleanVolumes(volumes, keep) {
   return Object.fromEntries(Object.entries(volumes || {}).filter(([c, v]) => keep(c) && v > 0 && v <= 1));
+}
+// Sizes set by dragging: panel widths in pixels, the rest as shares. Missing means automatic.
+function cleanSizes(sizes) {
+  const range = { channels: [200, 900], chat: [240, 1200], chat2: [0.15, 0.85], row: [0.2, 0.9], col: [0.2, 0.9] };
+  return Object.fromEntries(Object.entries(sizes || {}).filter(([k, v]) => Object.hasOwn(range, k) && v >= range[k][0] && v <= range[k][1]));
 }
 // `setup` is missing from groups saved before it existed; those only open their streams.
 function cleanGroup(g) {
@@ -74,6 +80,7 @@ function cleanGroup(g) {
       big: cleanIds(s.big).filter(inGroup),
       heard: inGroup(s.heard) ? s.heard : null, also: cleanIds(s.also).filter(inGroup),
       mix: !!s.mix, volumes: cleanVolumes(s.volumes, inGroup),
+      sizes: s.sizes && cleanSizes(s.sizes),
       volume: s.volume > 0 && s.volume <= 1 ? s.volume : null,
       chat: one(s.chat), chat2: s.split ? one(s.chat2) : null, split: !!s.split, chatLeft: !!s.chatLeft,
       collapsed: { channels: !!s.collapsed?.channels, chat: !!s.collapsed?.chat },
@@ -476,15 +483,16 @@ function swapWindows(a, b) {
 
 /* Everything about the screen that a group brings back, and that Undo returns to. */
 const takeSetup = () => structuredClone({
-  bigCount: state.bigCount, big: state.big, heard: audio, also, volume: state.volume, mix: state.mix, volumes: state.volumes,
+  bigCount: state.bigCount, big: state.big, heard: audio, also, volume: state.volume, mix: state.mix, volumes: state.volumes, sizes: state.sizes,
   chat: state.chat, chat2: state.chat2, split: state.split, chatLeft: state.chatLeft, collapsed: state.collapsed,
 });
-function applySetup({ heard, also: others, volumes, collapsed, ...rest }) {
+function applySetup({ heard, also: others, volumes, sizes, collapsed, ...rest }) {
   const listed = (c) => (state.channels.includes(c) ? c : null);
   Object.assign(state, structuredClone(rest), { chat: listed(rest.chat), chat2: listed(rest.chat2) });
   state.volume = rest.volume || state.volume;
   Object.assign(state.collapsed, collapsed);
   Object.assign(state.volumes, volumes);
+  if (sizes) state.sizes = { ...sizes };
   audio = state.active.includes(heard) ? heard : null;
   also = audio && state.mix ? others.filter((c) => c !== audio && state.active.includes(c)) : [];
   if (audio) lastHeard = heardNames();
@@ -839,6 +847,13 @@ function renderSides() {
     const arrow = onLeft === closed ? 'right' : 'left';
     button.querySelector('use').setAttribute('href', '#i-' + arrow);
   }
+  for (const side of ['channels', 'chat']) {
+    $(side).style.setProperty('--w', state.sizes[side] ? state.sizes[side] + 'px' : '');
+  }
+  const second = state.sizes.chat2 || 0.5;
+  $('chat-body').style.flexGrow = 1 - second;
+  $('chat2').style.flexGrow = second;
+  $('reset-sizes').hidden = !Object.keys(state.sizes).length;
   $('app').dataset.tab = state.tab;
   $('app').classList.toggle('chat-left', state.chatLeft);
   $('app').classList.toggle('no-panel', !!state.collapsed.panel);
@@ -1155,20 +1170,24 @@ function fit(n, x, y, w, h, maxW = Infinity) {
 function fitBig(big, n, x, y, w, h) {
   const ratio = big === 1 ? 1.6 : 1.4;
   const weight = Math.max(1.5, 3.5 - (n - big) * 0.25);   // many small ones need more of the room
-  let best = null, bestScore = -Infinity;
-  for (let share = 0.4; share < 0.9; share += 0.02) {
+  const split = (dir, share, ratio) => {
     const bw = w * share, bh = h * share;
-    for (const [a, b] of [
-      [[x, y, bw, h], [x + bw + GAP, y, w - bw - GAP, h]],
-      [[x, y, w, bh], [x, y + bh + GAP, w, h - bh - GAP]],
-    ]) {
-      const bigs = fit(big, ...a);
-      const rest = fit(n - big, ...b, bigs[0].w / ratio);
-      const score = weight * Math.log(bigs[0].w) + Math.log(rest[0].w);
-      if (score > bestScore) { best = [...bigs, ...rest]; bestScore = score; }
+    const [a, b, bar] = dir === 'row'
+      ? [[x, y, bw, h], [x + bw + GAP, y, w - bw - GAP, h], { x: x + bw, y, w: GAP, h }]
+      : [[x, y, w, bh], [x, y + bh + GAP, w, h - bh - GAP], { x, y: y + bh, w, h: GAP }];
+    const bigs = fit(big, ...a);
+    const rest = fit(n - big, ...b, bigs[0].w / ratio);
+    return { boxes: [...bigs, ...rest], bar, dir, share, score: weight * Math.log(bigs[0].w) + Math.log(rest[0].w) };
+  };
+  let best = null;
+  for (let share = 0.4; share < 0.9; share += 0.02) {
+    for (const dir of ['row', 'col']) {
+      const next = split(dir, share, ratio);
+      if (next.score > (best?.score ?? -Infinity)) best = next;
     }
   }
-  return best || fit(n, x, y, w, h);
+  // A size you chose keeps the best direction, and only then may the small ones grow as large.
+  return best && state.sizes[best.dir] ? split(best.dir, state.sizes[best.dir], 1) : best;
 }
 
 function layout() {
@@ -1179,13 +1198,102 @@ function layout() {
   const area = [GAP, GAP, W - GAP * 2, H - GAP * 2];
   const bigs = bigNames().filter((c) => tiles.has(c));
   const order = [...bigs, ...names.filter((c) => !bigs.includes(c))];
-  const boxes = !bigs.length || n <= bigs.length ? fit(n, ...area) : fitBig(bigs.length, n, ...area);
+  const parts = bigs.length && n > bigs.length ? fitBig(bigs.length, n, ...area) : null;
+  const boxes = parts ? parts.boxes : fit(n, ...area);
+  const bar = $('divide');
+  bar.hidden = !parts;
+  if (parts) {
+    bar.dataset.dir = parts.dir;
+    bar.setAttribute('aria-orientation', parts.dir === 'row' ? 'vertical' : 'horizontal');
+    bar.setAttribute('aria-valuenow', Math.round(parts.share * 100));
+    Object.assign(bar.style, { left: parts.bar.x + 'px', top: parts.bar.y + 'px', width: parts.bar.w + 'px', height: parts.bar.h + 'px' });
+  }
   order.forEach((name, i) => {
     const s = tiles.get(name).el.style, b = boxes[i];
     s.left = b.x + 'px'; s.top = b.y + 'px'; s.width = b.w + 'px'; s.height = b.h + 'px';
   });
 }
 new ResizeObserver(layout).observe($('grid'));
+
+/* ---------- Resizing ---------- */
+
+// Dividers can be dragged, moved with arrow keys, and double-clicked to go back to automatic.
+// `measure` turns a pointer position into [size name, value]; `now` gives the pointer position it has.
+function makeDivider(bar, measure, now) {
+  const set = (x, y) => {
+    const [key, value, min, max] = measure(x, y);
+    state.sizes[key] = Math.min(Math.max(min, max), Math.max(min, value));
+    renderSides();
+    layout();
+  };
+  let from = null;                 // how far from the divider's middle it was grabbed
+  const stop = () => {
+    if (!from) return;
+    from = null;
+    document.body.classList.remove('sizing');
+    save();
+  };
+  // Otherwise the browser may start dragging the channel row underneath.
+  bar.addEventListener('mousedown', (e) => e.preventDefault());
+  bar.addEventListener('pointerdown', (e) => {
+    if (e.button !== 0) return;
+    const at = now();
+    from = { x: e.clientX - at.x, y: e.clientY - at.y, startX: e.clientX, startY: e.clientY, moved: false };
+    bar.setPointerCapture(e.pointerId);
+    document.body.classList.add('sizing');
+  });
+  bar.addEventListener('pointermove', (e) => {
+    if (!from) return;
+    from.moved ||= Math.hypot(e.clientX - from.startX, e.clientY - from.startY) > 3;
+    if (from.moved) set(e.clientX - from.x, e.clientY - from.y);
+  });
+  bar.addEventListener('pointerup', stop);
+  bar.addEventListener('pointercancel', stop);
+  bar.addEventListener('dblclick', () => {
+    delete state.sizes[measure(0, 0)[0]];
+    render();
+  });
+  bar.addEventListener('keydown', (e) => {
+    const step = { ArrowLeft: [-16, 0], ArrowRight: [16, 0], ArrowUp: [0, -16], ArrowDown: [0, 16] }[e.key];
+    if (!step) return;
+    e.preventDefault();
+    const at = now();
+    set(at.x + step[0], at.y + step[1]);
+    save();
+  });
+}
+const middle = (bar) => () => {
+  const r = bar.getBoundingClientRect();
+  return { x: r.left + r.width / 2, y: r.top + r.height / 2 };
+};
+for (const [side, min, most] of [['channels', 200, 0.36], ['chat', 240, 0.45]]) {
+  const bar = $('size-' + side);
+  makeDivider(bar, (x) => {
+    const r = $(side).getBoundingClientRect(), stage = $('stage').getBoundingClientRect();
+    // Leave the streams at least 320 pixels.
+    const max = Math.min(innerWidth * most, r.width + stage.width - 320);
+    return [side, Math.round(r.left < stage.left ? x - r.left : r.right - x), min, max];
+  }, middle(bar));
+}
+makeDivider($('size-chat2'), (x, y) => {
+  const top = $('chat-body').getBoundingClientRect().top, { bottom } = $('chat2').getBoundingClientRect();
+  return ['chat2', (bottom - y) / (bottom - top), 0.2, 0.8];
+}, middle($('size-chat2')));
+makeDivider($('divide'), (x, y) => {
+  const r = $('grid').getBoundingClientRect(), dir = $('divide').dataset.dir;
+  const [at, length] = dir === 'row' ? [x - r.left, r.width] : [y - r.top, r.height];
+  const room = length - GAP * 2;
+  // The smaller side always keeps enough room to be usable.
+  const least = Math.min(0.4, 120 / room);
+  return [dir, (at - GAP * 1.5) / room, Math.max(0.25, least), Math.min(0.88, 1 - least)];
+}, middle($('divide')));
+$('reset-sizes').addEventListener('click', () => {
+  const before = state.sizes;
+  state.sizes = {};
+  render();
+  $('layout').close();
+  toast('Sizes are automatic again', () => { state.sizes = before; render(); });
+});
 
 /* ---------- Chat ---------- */
 

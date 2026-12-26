@@ -30,8 +30,8 @@ svg { width: 17px; height: 17px; display: block; fill: none; stroke: currentColo
 /* Panels */
 #app { display: flex; height: 100%; }
 .side { flex: none; display: flex; flex-direction: column; container-type: inline-size; background: var(--panel); min-height: 0; }
-#channels { width: 280px; }
-#chat { width: 340px; }
+#channels { width: min(var(--w, 280px), 36vw); }
+#chat { width: min(var(--w, 340px), 45vw); }
 .side header { display: flex; align-items: center; gap: 4px; height: 52px; padding: 0 10px; flex: none; }
 .side .body { flex: 1; min-height: 0; display: flex; flex-direction: column; }
 h1 { font-size: 18px; margin: 0 4px 0 6px; overflow: hidden; text-overflow: ellipsis; }
@@ -125,6 +125,28 @@ h1 { font-size: 18px; margin: 0 4px 0 6px; overflow: hidden; text-overflow: elli
 }
 
 #app.chat-left { flex-direction: row-reverse; }
+
+/* Dividers: thin to look at, easier to grab. */
+.side { position: relative; z-index: 1; }
+.divider { position: absolute; z-index: 1; touch-action: none; user-select: none; -webkit-user-select: none; }
+.divider[data-dir="row"] { cursor: col-resize; }
+.divider[data-dir="col"] { cursor: row-resize; }
+.divider::after { content: ""; position: absolute; border-radius: 2px; background: #6b6b75; opacity: 0; }
+.divider[data-dir="row"]::after { left: calc(50% - 2px); width: 4px; top: calc(50% - 24px); height: 48px; }
+.divider[data-dir="col"]::after { top: calc(50% - 2px); height: 4px; left: calc(50% - 24px); width: 48px; }
+.divider:is(:hover, :focus-visible, :active)::after { opacity: 1; background: var(--text); }
+.divider:focus-visible { outline: 0; }
+#divide::after { opacity: 1; }
+#divide::before { content: ""; position: absolute; inset: -4px; }
+@media (pointer: coarse) { #divide::before { inset: -11px; } }
+#size-channels, #size-chat { top: 0; bottom: 0; width: 10px; }
+#size-channels, .chat-left #size-chat { right: -5px; left: auto; }
+#size-chat, .chat-left #size-channels { left: -5px; right: auto; }
+#size-chat2 { left: 0; right: 0; top: -5px; height: 10px; }
+.collapsed > .divider, body.full .side > .divider { display: none; }
+.sizing iframe { pointer-events: none; }
+#layout p { margin: 16px 0 0; }
+#reset-sizes { margin-top: 12px; }
 
 /* Stage */
 #stage { position: relative; container: stage / inline-size; flex: 1; min-height: 0; display: flex; flex-direction: column; }
@@ -250,14 +272,14 @@ dd { margin: 0; color: var(--soft); }
 .pics button[aria-pressed="true"] { background: var(--text); color: #111; font-weight: 650; }
 .pic { width: 80px; height: 50px; fill: currentColor; stroke: none; }
 
-#chat2 { flex: 1; min-height: 0; display: flex; flex-direction: column; border-top: 1px solid var(--line); }
+#chat2 { position: relative; flex: 1; min-height: 0; display: flex; flex-direction: column; border-top: 1px solid var(--line); }
 #chat-body iframe, #chat2-body iframe { flex: 1; width: 100%; border: 0; }
 #tabs { display: none; }
 #toast { position: fixed; z-index: 5; left: 50%; bottom: 64px; translate: -50% 0; width: max-content; max-width: calc(100% - 32px); display: flex; gap: 16px; align-items: center; padding: 12px 16px; border-radius: 8px; background: var(--text); color: #111; }
 #toast button { flex: none; border: 0; background: none; padding: 12px; margin: -12px; font-weight: 650; text-decoration: underline; text-underline-offset: 3px; }
 
 @media (max-width: 1250px) { #dock .wide span { display: none; } #dock .wide { width: 36px; padding: 0; } }
-@media (max-width: 1100px) { #channels { width: 250px; } #chat { width: 280px; } h1 { font-size: 16px; } }
+@media (max-width: 1100px) { #channels { width: min(var(--w, 250px), 36vw); } #chat { width: min(var(--w, 280px), 45vw); } h1 { font-size: 16px; } }
 
 /* Phones and upright tablets: streams on top, one panel below, tabs to switch it. */
 @media (max-width: 900px), (max-width: 1000px) and (max-height: 500px) {
@@ -271,7 +293,7 @@ dd { margin: 0; color: var(--soft); }
   #tabs button { flex: 1; height: 46px; border: 0; background: none; color: var(--dim); font-weight: 650; border-bottom: 2px solid transparent; }
   #tabs button[aria-pressed="true"] { color: var(--text); border-color: var(--text); }
   .side { order: 2; width: 100% !important; flex: 1; }
-  .desk, #split, #chat2 { display: none !important; }
+  .desk, #split, #chat2, .side > .divider { display: none !important; }
   .side .toggle { display: none; }
   [data-tab="channels"] #chat, [data-tab="chat"] #channels { display: none; }
   #channels header { height: 48px; }
