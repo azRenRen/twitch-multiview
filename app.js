@@ -410,6 +410,22 @@ function closeEnded(name) {
   }, 'Reopen');
 }
 
+// Another channel takes over a window: its place, size, sound and chat.
+function swapIn(old, name) {
+  const undo = rememberScreen(), swap = (c) => (c === old ? name : c);
+  // Windows follow list order, so the two trade places in the list.
+  state.channels = state.channels.map((c) => (c === name ? old : swap(c)));
+  state.active = state.active.map(swap);
+  state.big = state.big.map(swap);
+  state.chat = swap(state.chat);
+  state.chat2 = swap(state.chat2);
+  audio = swap(audio);
+  if (audio) lastHeard = audio;
+  render();
+  if (usingKeys) tiles.get(name)?.sound.focus();
+  toast(`${labelOf(name)} replaced ${labelOf(old)}`, () => undo([]));
+}
+
 // Clicking a window: hear it and show its chat.
 function selectWindow(name) {
   if (state.tab !== 'chat') { state.tab = 'chat'; render(); }   // phones show one panel at a time
@@ -703,7 +719,54 @@ function updateRow(name) {
 function paintBar(t, i) {
   const off = i.status === 'offline';
   t.el.classList.toggle('offline', off);
-  t.game.textContent = off ? 'Offline' : gameLine(i) || i.title || '';
+  t.game.textContent = off ? (i.ended ? 'Ended' : 'Offline') : gameLine(i) || i.title || '';
+}
+
+// A window with nothing on offers someone who is live instead, favorites first.
+function paintNotices() {
+  const live = state.channels.filter((c) => info.get(c)?.status === 'live' && !state.active.includes(c))
+    .sort((a, b) => state.stars.includes(b) - state.stars.includes(a));
+  for (const [name, t] of tiles) {
+    const i = info.get(name) || {};
+    const show = i.status === 'offline' && !t.kept && (i.ended || live.length > 0);
+    const key = show ? [!!i.ended, ...live.map(labelOf)].join() : '';
+    if (t.notice.dataset.key === key) continue;
+    if (i.ended && show && !t.notice.dataset.key?.startsWith('true')) say(`${labelOf(name)} ended`);
+    const focused = t.notice.contains(document.activeElement);
+    t.notice.dataset.key = key;
+    t.notice.hidden = !show;
+    t.notice.replaceChildren();
+    if (focused) t.sound.focus();
+    if (!show) continue;
+    const button = (className, text, onClick) => {
+      const b = el('button', className, text);
+      b.type = 'button';
+      b.addEventListener('click', onClick);
+      return b;
+    };
+    t.notice.append(el('strong', '', i.ended ? 'Stream ended' : 'Offline'));
+    if (live.length) {
+      const watch = button('solid', `Watch ${titleOf(live[0])}`, () => swapIn(name, live[0]));
+      watch.title = `Watch ${labelOf(live[0])} in this window`;
+      t.notice.append(watch);
+    }
+    if (live.length > 1) {
+      const more = el('select');
+      more.setAttribute('aria-label', 'Watch another live channel in this window');
+      more.append(new Option('More', ''), ...live.slice(1).map((c) => new Option(labelOf(c), c)));
+      more.addEventListener('change', () => { if (more.value) swapIn(name, more.value); });
+      t.notice.append(more);
+    }
+    const keep = button('plain', 'Keep', () => {
+      t.kept = true;
+      i.endedAt = 0;                             // it no longer closes by itself
+      state.seenLive = state.seenLive.filter((c) => c !== name);
+      save();
+      paintNotices();
+    });
+    keep.title = 'Keep this window as it is';
+    t.notice.append(keep);
+  }
 }
 
 function renderDock() {
@@ -777,6 +840,7 @@ function renderTiles() {
     t.focus.hidden = state.active.length < 2;
     setLabel(t.focus, big ? `Make ${labelOf(name)} smaller` : `Enlarge ${labelOf(name)}`);
   }
+  paintNotices();
   applyQuality();
   sizeStage();
   layout();
@@ -792,7 +856,9 @@ function makeTile(name) {
   const reload = iconButton('refresh', '', () => startPlayer(name));
   reload.classList.add('reload');
   focus.classList.add('focus');
-  box.append(bar, video);
+  const notice = el('div', 'notice');
+  notice.hidden = true;
+  box.append(bar, video, notice);
   bar.title = 'Click to listen, drag to swap places';
   enableWindowDrag(name, box, bar);
   const close = iconButton('close', '', () => {
@@ -802,7 +868,7 @@ function makeTile(name) {
   });
   close.classList.add('close');
   bar.append(avatar(name), nameTag('span', name), game, sound, focus, reload, close);
-  tiles.set(name, { el: box, video, close, reload, sound, focus, game, player: null, ready: false, setAt: 0, limited: false, openedAt: Date.now() });
+  tiles.set(name, { el: box, video, notice, close, reload, sound, focus, game, player: null, ready: false, setAt: 0, limited: false, openedAt: Date.now() });
   paintBar(tiles.get(name), info.get(name) || {});
   $('grid').append(box);
   sizeStage();
@@ -1110,12 +1176,13 @@ async function checkLive(name) {
     } else if (found) {
       const { since = 0, ...details } = found;
       if (i.status !== 'live') i.detailsAt = 0;
-      Object.assign(i, details, { status: 'live', known: 'live', since, endedAt: 0, missing: false });
+      Object.assign(i, details, { status: 'live', known: 'live', since, endedAt: 0, ended: false, missing: false });
+      if (tiles.has(name)) tiles.get(name).kept = false;
       if (state.active.includes(name) && !state.seenLive.includes(name)) { state.seenLive.push(name); save(); }
       if ((since && openFavorite(name, since)) || before === 'offline') wentLive(name);
     } else {
       i.status = i.known = 'offline';
-      if (before === 'live') i.endedAt = Date.now();
+      if (before === 'live') { i.endedAt = Date.now(); i.ended = true; }
       else if (i.endedAt && Date.now() - i.endedAt > ENDED_MS && state.closeEnded
         && state.active.includes(name) && tiles.get(name)?.openedAt < i.endedAt) {
         i.endedAt = 0;
@@ -1133,6 +1200,7 @@ async function checkLive(name) {
     render();
   }
   updateRow(name);
+  paintNotices();
   const { details } = siteOf(name);
   if (details && i.status === 'live' && Date.now() - (i.detailsAt || 0) > DETAILS_MS) {
     i.detailsAt = Date.now();
