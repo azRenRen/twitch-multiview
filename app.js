@@ -50,14 +50,29 @@ function load(raw) {
       chat: has(s.chat) ? s.chat : null,
       collapsed: s.collapsed || {},
       tab: s.tab === 'chat' ? 'chat' : 'channels',
-      groups: (Array.isArray(s.groups) ? s.groups : [])
-        .map((g) => ({ name: String(g?.name || ''), channels: cleanIds(g?.channels).slice(0, MAX_ACTIVE) }))
+      groups: (Array.isArray(s.groups) ? s.groups : []).map(cleanGroup)
         .filter((g) => g.name && g.channels.length),
       seenLive: (s.seenLive || []).filter((c) => active.includes(c)),
       volume: s.volume > 0 && s.volume <= 1 ? s.volume : null,
       saver: !!s.saver, hideOffline: !!s.hideOffline, notify: !!s.notify,
     };
   } catch { return {}; }
+}
+// `setup` is missing from groups saved before it existed; those only open their streams.
+function cleanGroup(g) {
+  const channels = cleanIds(g?.channels).slice(0, MAX_ACTIVE), s = g?.setup;
+  const inGroup = (c) => channels.includes(c), one = (c) => cleanIds([c])[0] || null;
+  return {
+    name: String(g?.name || ''), channels,
+    setup: s && {
+      bigCount: [1, 2].includes(s.bigCount) ? s.bigCount : 0,
+      big: cleanIds(s.big).filter(inGroup),
+      heard: inGroup(s.heard) ? s.heard : null,
+      volume: s.volume > 0 && s.volume <= 1 ? s.volume : null,
+      chat: one(s.chat), chat2: s.split ? one(s.chat2) : null, split: !!s.split, chatLeft: !!s.chatLeft,
+      collapsed: { channels: !!s.collapsed?.channels, chat: !!s.collapsed?.chat },
+    },
+  };
 }
 function save() {
   if (mergeTabs(readStore())) queueMicrotask(render);
@@ -409,6 +424,58 @@ function swapWindows(a, b) {
   state.channels[j] = a;
   state.big = bigNames().map((c) => (c === a ? b : c === b ? a : c));
   render();
+}
+
+/* Everything about the screen that a group brings back, and that Undo returns to. */
+const takeSetup = () => structuredClone({
+  bigCount: state.bigCount, big: state.big, heard: audio, volume: state.volume,
+  chat: state.chat, chat2: state.chat2, split: state.split, chatLeft: state.chatLeft, collapsed: state.collapsed,
+});
+function applySetup({ heard, collapsed, ...rest }) {
+  const listed = (c) => (state.channels.includes(c) ? c : null);
+  Object.assign(state, structuredClone(rest), { chat: listed(rest.chat), chat2: listed(rest.chat2) });
+  state.volume = rest.volume || state.volume;
+  Object.assign(state.collapsed, collapsed);
+  audio = state.active.includes(heard) ? heard : null;
+  if (audio) lastHeard = audio;
+}
+// Returns a function that puts the screen back as it is now.
+function rememberScreen() {
+  const channels = [...state.channels], active = [...state.active], setup = takeSetup();
+  return (fresh) => {
+    fresh.filter((c) => !channels.includes(c) && state.channels.includes(c)).forEach(dropChannel);
+    const at = (c) => channels.indexOf(c) + 1 || 1e9;    // added since: stays at the end
+    state.channels.sort((a, b) => at(a) - at(b));
+    state.active = active.filter((c) => state.channels.includes(c));
+    applySetup(setup);
+    render();
+    applyAudio();
+  };
+}
+
+function openGroup(g) {
+  const undo = rememberScreen(), hadStreams = state.active.length > 0, wasPaused = paused;
+  addToList(g.channels);
+  if (g.setup) {
+    // The windows follow list order, so the group's channels trade places among themselves.
+    const next = [...g.channels];
+    state.channels = state.channels.map((c) => (g.channels.includes(c) ? next.shift() : c));
+  }
+  state.active = [...g.channels];
+  if (g.setup) applySetup(g.setup);
+  else {
+    if (!state.active.includes(audio)) audio = null;
+    if (!state.active.includes(state.chat)) state.chat = null;
+  }
+  render();
+  applyAudio();
+  if (wasPaused) setPaused(false);
+  toast(`Opened ${g.name}`, hadStreams ? () => undo(g.channels) : null);
+}
+// "One big · Hearing xqc · 2 chats"
+function describeSetup({ bigCount, heard, split, collapsed }) {
+  return [['Equal windows', 'One big', 'Two big'][bigCount], heard ? `Hearing ${labelOf(heard)}` : 'Muted',
+    collapsed.chat ? 'Chat hidden' : split ? '2 chats' : ''].filter(Boolean).join(' · ');
 }
 
 // Replace what's on screen, adding any channels that aren't in the list yet.
@@ -1233,8 +1300,9 @@ function renderGroups() {
     open.type = 'button';
     faces.append(...g.channels.map(avatar));
     open.append(el('strong', '', g.name), faces);
+    if (g.setup) open.append(el('span', '', describeSetup(g.setup)));
     open.title = g.channels.map(labelOf).join(', ');
-    open.addEventListener('click', () => { $('groups').close(); watchOnly(g.channels); });
+    open.addEventListener('click', () => { $('groups').close(); openGroup(g); });
     li.append(open, iconButton('close', `Delete ${g.name}`, () => {
       const at = state.groups.findIndex((x) => x.name === g.name);
       if (at < 0) return renderGroups();
@@ -1263,7 +1331,7 @@ $('group-form').addEventListener('submit', (e) => {
   e.preventDefault();
   const name = $('group-name').value.trim();
   if (!name) return;
-  const group = { name, channels: [...state.active] };
+  const group = cleanGroup({ name, channels: state.active, setup: takeSetup() });
   const at = state.groups.findIndex((g) => g.name.toLowerCase() === name.toLowerCase());
   if (at >= 0 && replacing !== state.groups[at].name) return askReplace(state.groups[at].name);
   if (at >= 0) state.groups[at] = group; else state.groups.push(group);
@@ -1300,24 +1368,12 @@ function openShared({ kind, names }) {
     render();
     return toast(added ? `Added ${added} channel${added > 1 ? 's' : ''} to your list` : 'Those channels are already in your list');
   }
-  const { channels, active, big, chat } = structuredClone({ ...state });
-  const heard = audio;
+  const undo = rememberScreen(), active = [...state.active];
   watchOnly(names);
   const text = names.length > MAX_ACTIVE ? `Opened the first ${MAX_ACTIVE} of ${names.length} streams` : 'Opened the shared streams';
   const lost = active.some((c) => !state.active.includes(c));
   if (!lost && names.length <= MAX_ACTIVE) return;
-  toast(text, lost ? () => {
-    const fresh = names.filter((c) => !channels.includes(c));
-    state.channels = state.channels.filter((c) => !fresh.includes(c));
-    state.stars = state.stars.filter((c) => !fresh.includes(c));
-    state.active = active.filter((c) => state.channels.includes(c));
-    state.big = big;
-    state.chat = state.channels.includes(chat) ? chat : null;
-    if (!state.channels.includes(state.chat2)) state.chat2 = null;
-    audio = state.active.includes(heard) ? heard : null;
-    render();
-    applyAudio();
-  } : null);
+  toast(text, lost ? () => undo(names) : null);
 }
 function openLink() {
   const link = parseShared(location.hash);
