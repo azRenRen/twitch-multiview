@@ -12,20 +12,27 @@
      chat(name)         address of the chat to embed
      popout(name)       address of the chat in its own window
      status(name)       -> { since } when live (plus game, title, viewers if known), or null when
-                        offline. Throws an Error with a readable message when it can't tell.
+                        offline, or { unsure: true } if the site doesn't say. Throws an Error with a readable message when it can't tell.
      details(name, set) optional: fetches game, title and viewers separately, calls set({ ... })
      picture(name)      -> image address, '' if there is none, or null if no such channel exists
+     display(name)      optional: a friendlier name to show, once it's known
      player(box, name, on)
                         -> { play, pause, setMuted, getMuted, setVolume, getVolume, limit }, or null
-                        if the site's player didn't load. Calls on.ready() and on.playing().
+                        if the site's player didn't load. Calls on.ready() and on.playing(), and
+                        on.failed() if it fails later. close() is optional.
                         ownVolume: true means the volume can only be set inside the player.
-                        limit(true) caps the quality and returns false if it can't yet. */
+                        limit(true) caps the quality and returns false if it can't yet.
+     exactCase          upper and lower case matter in names
+     linksOnly, help    typed names can't be added; help says what to paste instead
+     needsPlayer        live status is only known while its window is open; on.changed() says
+                        when it changed */
 const sites = {};
 
 const siteKey = (id) => (id.includes(':') ? id.slice(0, id.indexOf(':')) : 'twitch');
 const siteOf = (id) => sites[siteKey(id)];
 const nameOf = (id) => id.slice(id.indexOf(':') + 1);
-const labelOf = (id) => (siteKey(id) === 'twitch' ? id : `${nameOf(id)} (${siteOf(id).name})`);
+const titleOf = (id) => siteOf(id).display?.(nameOf(id)) || nameOf(id);
+const labelOf = (id) => (siteKey(id) === 'twitch' ? id : `${titleOf(id)} (${siteOf(id).name})`);
 const makeId = (key, name) => (key === 'twitch' ? name : `${key}:${name}`);
 
 // Also tidies the spelling, so one channel can't be listed twice. Returns null if it isn't valid.
@@ -47,7 +54,8 @@ function parseChannel(text, key = 'twitch') {
     if (name !== undefined) return cleanId(makeId(key, name));
   }
   const name = t.replace(/^@/, '');
-  return cleanId(name.includes(':') ? name : makeId(key, name));
+  if (name.includes(':')) return cleanId(name);
+  return sites[key].linksOnly ? null : cleanId(makeId(key, name));
 }
 
 /* ---------- Twitch: official player, live status from DecAPI ---------- */
@@ -226,6 +234,115 @@ sites.kick = {
       getMuted: () => muted,
       setVolume() {}, getVolume: () => null,
       limit: () => true,
+    };
+  },
+};
+
+/* ---------- YouTube: official player, one entry per video ---------- */
+
+// YouTube only tells an API key who is live. Without one, a video's title and channel are known,
+// and whether it's live only while its own player is open.
+const videos = (() => {
+  const STORE = 'twitch-multiview-videos', FRESH_MS = 30 * 60 * 1000;
+  let saved = {};                  // id -> { title, author }, so names show at once after a reload
+  try { saved = JSON.parse(localStorage.getItem(STORE)) || {}; } catch { /* start empty */ }
+  const asked = new Map();         // id -> { at, answer }
+  async function load(id) {
+    const video = encodeURIComponent(`https://www.youtube.com/watch?v=${id}`);
+    const r = await fetch(`https://www.youtube.com/oembed?format=json&url=${video}`, { signal: AbortSignal.timeout(15000) });
+    if (r.status === 400 || r.status === 404) return null;
+    if (r.status === 401 || r.status === 403) throw new Error('this video is private or can only be watched on YouTube.');
+    if (!r.ok) throw new Error(`YouTube returned ${r.status}`);
+    const { title, author_name: author } = await r.json();
+    saved[id] = { title, author };
+    try { localStorage.setItem(STORE, JSON.stringify(saved)); } catch { /* storage unavailable */ }
+    return saved[id];
+  }
+  return {
+    known: (id) => saved[id],
+    ask(id) {
+      const a = asked.get(id);
+      if (a && Date.now() - a.at < FRESH_MS) return a.answer;
+      const answer = load(id);
+      asked.set(id, { at: Date.now(), answer });
+      answer.catch(() => asked.delete(id));
+      return answer;
+    },
+  };
+})();
+
+let youtubeApi = null;             // loaded with the first YouTube window
+function loadYoutube() {
+  youtubeApi ||= new Promise((resolve, reject) => {
+    window.onYouTubeIframeAPIReady = resolve;
+    const script = document.createElement('script');
+    script.src = 'https://www.youtube.com/iframe_api';
+    script.onerror = () => { youtubeApi = null; reject(new Error('blocked')); };
+    document.head.append(script);
+  });
+  return youtubeApi;
+}
+const youtubeOpen = new Map();     // id -> 'live', 'ended' or '' for open players
+
+sites.yt = {
+  name: 'YouTube',
+  exactCase: true,
+  linksOnly: true,
+  needsPlayer: true,
+  help: 'For YouTube, paste the link to the live video itself, like youtube.com/watch?v=… or youtu.be/…',
+  valid: (id) => /^[\w-]{11}$/.test(id),
+  display: (id) => videos.known(id)?.author || 'Video',
+  parse(text) {
+    const m = text.match(/^(?:https?:\/\/)?(?:www\.|m\.|music\.)?(youtube\.com|youtube-nocookie\.com|youtu\.be)(\/.*)?$/i);
+    if (!m) return undefined;
+    const url = new URL(m[2] || '/', 'https://www.youtube.com');
+    const id = m[1].toLowerCase() === 'youtu.be' ? url.pathname.slice(1)
+      : url.searchParams.get('v') || url.pathname.match(/^\/(?:live|embed|shorts|v)\/([^/]+)/)?.[1];
+    return id || null;
+  },
+  chat: (id) => `https://www.youtube.com/live_chat?v=${id}&embed_domain=${encodeURIComponent(location.hostname)}&dark_theme=1`,
+  popout: (id) => `https://www.youtube.com/live_chat?is_popout=1&v=${id}&dark_theme=1`,
+
+  async status(id) {
+    const video = await videos.ask(id), open = youtubeOpen.get(id);
+    const title = video?.title || '';
+    if (open === 'ended') return null;
+    return open === 'live' ? { title } : { title, unsure: true };
+  },
+  async picture(id) { return await videos.ask(id) && `https://i.ytimg.com/vi/${id}/mqdefault.jpg`; },
+
+  player(box, id, on) {
+    let p = null, ready = false, closed = false;
+    const spot = document.createElement('div');
+    box.append(spot);
+    const note = (state) => {
+      if (closed || youtubeOpen.get(id) === state) return;
+      youtubeOpen.set(id, state);
+      on.changed();
+    };
+    loadYoutube().then(() => {
+      if (closed) return;
+      p = new YT.Player(spot, {
+        videoId: id, width: '100%', height: '100%',
+        playerVars: { autoplay: 1, mute: 1, playsinline: 1, origin: location.origin },
+        events: {
+          onReady: () => { if (closed) return; ready = true; on.ready(); },
+          onStateChange: ({ data }) => {
+            if (data === YT.PlayerState.ENDED) note('ended');
+            if (data !== YT.PlayerState.PLAYING) return;
+            note(p.getVideoData?.().isLive ? 'live' : '');
+            on.playing();
+          },
+        },
+      });
+    }, () => { if (!closed) on.failed(); });
+    const run = (fn) => { if (ready && !closed) fn(); };
+    return {
+      play: () => run(() => p.playVideo()), pause: () => run(() => p.pauseVideo()),
+      setMuted: (m) => run(() => (m ? p.mute() : p.unMute())), getMuted: () => p.isMuted(),
+      setVolume: (v) => run(() => p.setVolume(Math.round(v * 100))), getVolume: () => p.getVolume() / 100,
+      limit: () => true,           // YouTube already fits the quality to the window's size
+      close() { closed = true; youtubeOpen.delete(id); },
     };
   },
 };

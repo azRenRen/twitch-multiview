@@ -137,7 +137,7 @@ function iconButton(name, label, onClick) {
 }
 // The channel name, followed by its site if that isn't Twitch.
 function nameTag(tag, id) {
-  const e = el(tag, 'name', nameOf(id));
+  const e = el(tag, 'name', titleOf(id));
   if (siteKey(id) === 'twitch') return e;
   const both = document.createDocumentFragment();
   both.append(e, el('span', 'site', siteOf(id).name));
@@ -154,8 +154,9 @@ let avatars = {};                  // channel -> { url, at }
 try { avatars = JSON.parse(localStorage.getItem(AVATARS)) || {}; } catch { /* start empty */ }
 
 // A round picture that shows the channel's initial until (or unless) the image loads.
+const initial = (name) => titleOf(name).replace(/^_+/, '')[0] || '_';
 function avatar(name) {
-  const a = el('span', 'avatar', nameOf(name).replace(/^_+/, '')[0] || '_');
+  const a = el('span', 'avatar', initial(name));
   a.dataset.channel = name;
   a.setAttribute('aria-hidden', 'true');
   paintAvatar(a);
@@ -197,7 +198,8 @@ function notFound(name) {
     const names = missing.filter((c) => state.channels.includes(c));
     missing = [];
     if (!names.length) return;
-    toast(`There's no channel called ${new Intl.ListFormat('en', { type: 'disjunction' }).format(names.map(labelOf))}. Check the spelling.`,
+    toast(names.every((c) => siteOf(c).linksOnly) ? `${siteOf(names[0]).name} has no video at that link.`
+      : `There's no channel called ${new Intl.ListFormat('en', { type: 'disjunction' }).format(names.map(labelOf))}. Check the spelling.`,
       () => names.forEach((c) => { if (state.channels.includes(c)) dropChannel(c); }), 'Remove');
   }, 1200);
 }
@@ -251,6 +253,7 @@ function addChannels(text, site) {
   }
   let error = '';
   if (!parts.length) error = 'Enter a channel name.';
+  else if (bad.length && (sites[site]?.linksOnly || bad.some((b) => sites.yt.parse(b) === null))) error = sites[site]?.help || sites.yt.help;
   else if (bad.length) error = `Not a channel name or link: ${bad.join(', ')}`;
   else if (!added.length) error = parts.length > 1 ? 'Those channels are already in your list.' : 'That channel is already in your list.';
   $('add-error').textContent = error;
@@ -425,7 +428,7 @@ function addToList(names) {
 
 function sortLiveFirst() {
   const before = [...state.channels];
-  const rank = (c) => (info.get(c)?.status === 'live' ? 0 : 1);
+  const rank = (c) => ({ live: 0, unsure: 1 })[info.get(c)?.status] ?? 2;
   state.channels.sort((a, b) => rank(a) - rank(b));
   if (before.join() === state.channels.join()) {
     return toast(state.channels.some((c) => !info.get(c)?.status) ? 'Still checking who is live. Try again in a moment.'
@@ -466,7 +469,8 @@ function renderEmpty() {
   box.hidden = state.active.length > 0;
   $('stage').classList.toggle('empty', !box.hidden);
   if (box.hidden) return;
-  const live = state.channels.filter((c) => info.get(c)?.status === 'live');
+  const having = (status) => state.channels.filter((c) => info.get(c)?.status === status);
+  const live = having('live'), unsure = having('unsure').filter((c) => !info.get(c).missing);
   const failed = state.channels.filter((c) => info.get(c)?.status === 'error').length;
   const checking = state.channels.some((c) => !info.get(c)?.status);
   const [title, hint] = !state.channels.length ? ['Add a channel to start', 'Type a name or paste a link in the channel list.']
@@ -474,17 +478,19 @@ function renderEmpty() {
     : checking ? ['Checking who is live', state.channels.length > 60 ? 'A long list can take a minute or two.' : 'This takes a few seconds.']
     : failed === state.channels.length ? ["Can't check who is live", 'The live-status service isn\'t answering. This tries again every 2 minutes. You can still open a channel from the list.']
     : failed ? ['Nobody seems to be live', `${failed} channel${failed > 1 ? 's' : ''} couldn't be checked. This tries again every 2 minutes.`]
+    : unsure.length ? ['Ready to watch', 'YouTube only shows whether a video is live once you open it.']
     : ['Nobody is live right now', 'This updates every 2 minutes. You can still open an offline channel from the list.'];
   box.querySelector('h2').textContent = title;
   box.querySelector('p').textContent = hint;
-  const key = live.map((c) => c + '|' + gameLine(info.get(c))).join('\n');
+  const offer = live.length ? live : unsure;
+  const key = offer.map((c) => labelOf(c) + '|' + gameLine(info.get(c))).join('\n');
   const picks = $('picks');
   if (picks.dataset.key === key) return;
   picks.dataset.key = key;
-  picks.replaceChildren(...live.map((c) => {
+  picks.replaceChildren(...offer.map((c) => {
     const li = el('li'), button = el('button');
     button.type = 'button';
-    button.append(avatar(c), nameTag('strong', c), el('span', '', gameLine(info.get(c)) || 'Live'));
+    button.append(avatar(c), nameTag('strong', c), el('span', '', gameLine(info.get(c)) || info.get(c).title || 'Live'));
     button.addEventListener('click', () => toggleWatching(c));
     li.append(button);
     return li;
@@ -513,7 +519,6 @@ function makeRow(name) {
   const li = el('li', 'row');
   const grip = el('button', 'grip');
   grip.type = 'button';
-  setLabel(grip, `Reorder ${labelOf(name)}: drag, or press the up and down arrow keys`);
   grip.append(icon('grip'));
   const pick = el('button', 'pick');
   pick.type = 'button';
@@ -531,7 +536,7 @@ function makeRow(name) {
   text.append(line, game, title);
   pick.append(avatar(name), text);
   pick.addEventListener('click', () => toggleWatching(name));
-  const remove = iconButton('close', `Remove ${labelOf(name)}`, () => removeChannel(name));
+  const remove = iconButton('close', '', () => removeChannel(name));
   li.append(star, grip, pick, remove);
 
   grip.addEventListener('keydown', (e) => {
@@ -565,7 +570,7 @@ function makeRow(name) {
     const others = state.channels.filter((c) => c !== dragged);
     moveChannel(dragged, others.indexOf(name) + (dropAfter(e, li) ? 1 : 0));
   });
-  return { el: li, pick, star, remove, status, game, title };
+  return { el: li, pick, star, remove, grip, status, game, title };
 }
 
 let dragged = null;
@@ -599,19 +604,26 @@ function updateRow(name) {
   row.el.classList.toggle('live', live);
   row.el.classList.toggle('on', on);
   row.el.classList.toggle('heard', audio === name);
+  const unsure = i.status === 'unsure' && !i.missing;
+  row.el.classList.toggle('unsure', unsure);
+  row.el.querySelector('.name').textContent = titleOf(name);
+  setLabel(row.grip, `Reorder ${labelOf(name)}: drag, or press the up and down arrow keys`);
+  setLabel(row.remove, `Remove ${labelOf(name)}`);
+  row.star.hidden = !!siteOf(name).needsPlayer;   // can't open by itself: nothing tells when it's live
   const starred = state.stars.includes(name);
   row.el.classList.toggle('starred', starred);
   row.star.setAttribute('aria-pressed', starred);
   setLabel(row.star, starred ? `Stop opening ${labelOf(name)} by itself` : `Open ${labelOf(name)} by itself when it goes live`);
   row.pick.setAttribute('aria-pressed', on);
-  row.status.textContent = live ? `Live ${formatUptime(i.since)}`
+  row.status.textContent = live ? (i.since ? `Live ${formatUptime(i.since)}` : 'Live')
     : i.missing ? 'Not found'
+    : unsure ? ''
     : i.status === 'offline' ? 'Offline'
     : i.status === 'error' ? 'Unknown' : 'Checking…';
   row.game.textContent = gameLine(i);
   row.el.hidden = state.hideOffline && i.status === 'offline' && !on;
-  row.title.textContent = live ? i.title || '' : '';
-  const detail = live ? i.title : i.missing ? 'There is no channel with this name' : i.status === 'error' ? i.message : row.status.textContent;
+  row.title.textContent = live || unsure ? i.title || '' : '';
+  const detail = live ? i.title : unsure ? `${i.title}. ${siteOf(name).name} only shows if it's live while it's open.` : i.missing ? 'Nothing was found with this name or link' : i.status === 'error' ? i.message : row.status.textContent;
   row.pick.title = detail ? `${labelOf(name)}: ${detail}` : labelOf(name);
   const t = tiles.get(name);
   if (t) paintBar(t, i);
@@ -624,7 +636,7 @@ function updateRow(name) {
 function paintBar(t, i) {
   const off = i.status === 'offline';
   t.el.classList.toggle('offline', off);
-  t.game.textContent = off ? 'Offline' : gameLine(i);
+  t.game.textContent = off ? 'Offline' : gameLine(i) || i.title || '';
 }
 
 function renderDock() {
@@ -675,13 +687,21 @@ function renderSides() {
 // Tiles are positioned with CSS and never moved in the DOM: moving an iframe reloads it.
 function renderTiles() {
   for (const [name, tile] of tiles) {
-    if (!state.active.includes(name)) { tile.el.remove(); tiles.delete(name); }
+    if (state.active.includes(name)) continue;
+    tile.player?.close?.();
+    tile.el.remove();
+    tiles.delete(name);
+    if (siteOf(name).needsPlayer && state.channels.includes(name)) checkLive(name);
   }
   const bigs = bigNames();
   for (const name of state.active) {
     if (!tiles.has(name)) makeTile(name);
     const t = tiles.get(name);
     const heard = audio === name, big = bigs.includes(name);
+    t.el.setAttribute('aria-label', labelOf(name));
+    t.el.querySelector('.name').textContent = titleOf(name);
+    setLabel(t.reload, `Reload ${labelOf(name)}`);
+    setLabel(t.close, `Close ${labelOf(name)}`);
     t.el.classList.toggle('audio', heard);
     t.sound.setAttribute('aria-pressed', heard);
     t.sound.querySelector('use').setAttribute('href', heard ? '#i-sound' : '#i-muted');
@@ -697,26 +717,25 @@ function renderTiles() {
 
 function makeTile(name) {
   const box = el('section', 'tile');
-  box.setAttribute('aria-label', labelOf(name));
   const bar = el('div', 'bar');
   const video = el('div', 'video');
   const sound = iconButton('muted', '', () => setAudio(audio === name ? null : name));
   const focus = iconButton('focus', '', () => toggleBig(name));
   const game = el('span', 'game');
-  const reload = iconButton('refresh', `Reload ${labelOf(name)}`, () => startPlayer(name));
+  const reload = iconButton('refresh', '', () => startPlayer(name));
   reload.classList.add('reload');
   focus.classList.add('focus');
   box.append(bar, video);
   bar.title = 'Click to listen, drag to swap places';
   enableWindowDrag(name, box, bar);
-  const close = iconButton('close', `Close ${labelOf(name)}`, () => {
+  const close = iconButton('close', '', () => {
     const next = neighbor(state.active, name);
     toggleWatching(name);
     if (usingKeys) (tiles.get(next)?.close || rows.get(name)?.pick)?.focus();
   });
   close.classList.add('close');
   bar.append(avatar(name), nameTag('span', name), game, sound, focus, reload, close);
-  tiles.set(name, { el: box, video, close, sound, focus, game, player: null, ready: false, setAt: 0, limited: false, openedAt: Date.now() });
+  tiles.set(name, { el: box, video, close, reload, sound, focus, game, player: null, ready: false, setAt: 0, limited: false, openedAt: Date.now() });
   paintBar(tiles.get(name), info.get(name) || {});
   $('grid').append(box);
   sizeStage();
@@ -798,11 +817,13 @@ setInterval(() => {
 
 function startPlayer(name) {
   const t = tiles.get(name);
+  t.player?.close?.();
   t.video.replaceChildren();
   t.player = null;
   t.ready = false;
   t.limited = false;
   const site = siteOf(name);
+  const failure = () => el('p', '', `${site.name}'s player didn't load. Check your connection or ad blocker, then reload the page.`);
   const current = () => t.player && t.player === player;
   const player = site.player(t.video, nameOf(name), {
     ready: () => {
@@ -811,10 +832,12 @@ function startPlayer(name) {
       applyAudio(name);
     },
     playing: () => { if (current()) applyQuality(); },
+    failed: () => { if (current()) t.video.replaceChildren(failure()); },
+    changed: () => checkLive(name),
   });
   t.player = player;
   applyAudio(name);
-  if (!player) t.video.append(el('p', '', `${site.name}'s player didn't load. Check your connection or ad blocker, then reload the page.`));
+  if (!player) t.video.append(failure());
 }
 
 function applyQuality() {
@@ -962,7 +985,7 @@ function fillChatSelect(select, value) {
     return [g];
   };
   const rest = others(state.active);
-  const key = state.active.join() + '|' + rest.join();
+  const key = state.active.map(labelOf).join() + '|' + rest.map(labelOf).join();
   if (select.dataset.key !== key) {     // don't rebuild while the dropdown may be open
     select.dataset.key = key;
     select.replaceChildren(...group('Watching', state.active), ...group('Other channels', rest));
@@ -1007,17 +1030,22 @@ function renderChat() {
 async function checkLive(name) {
   const i = info.get(name) || {};
   info.set(name, i);
-  if (i.busy) return;
+  if (i.busy) { i.again = true; return; }
   i.busy = true;
+  const label = labelOf(name);
   try {
     // The last status that wasn't an error. After a reload, `seenLive` still knows.
     const before = i.known || (state.seenLive.includes(name) ? 'live' : undefined);
-    const { since, ...details } = await siteOf(name).status(nameOf(name)) || {};
-    if (since) {
+    const found = await siteOf(name).status(nameOf(name));
+    if (found?.unsure) {
+      i.status = 'unsure';
+      i.title = found.title;
+    } else if (found) {
+      const { since = 0, ...details } = found;
       if (i.status !== 'live') i.detailsAt = 0;
       Object.assign(i, details, { status: 'live', known: 'live', since, endedAt: 0, missing: false });
       if (state.active.includes(name) && !state.seenLive.includes(name)) { state.seenLive.push(name); save(); }
-      if (openFavorite(name, i.since) || before === 'offline') wentLive(name);
+      if ((since && openFavorite(name, since)) || before === 'offline') wentLive(name);
     } else {
       i.status = i.known = 'offline';
       if (before === 'live') i.endedAt = Date.now();
@@ -1032,6 +1060,11 @@ async function checkLive(name) {
     i.message = `Couldn't check live status: ${e.message}`;
   }
   i.busy = false;
+  if (i.again) { i.again = false; return checkLive(name); }
+  if (labelOf(name) !== label) {   // its real name just arrived
+    document.querySelectorAll(`.avatar[data-channel="${CSS.escape(name)}"]`).forEach((a) => { a.firstChild.data = initial(name); });
+    render();
+  }
   updateRow(name);
   const { details } = siteOf(name);
   if (details && i.status === 'live' && Date.now() - (i.detailsAt || 0) > DETAILS_MS) {
@@ -1087,7 +1120,12 @@ $('add').addEventListener('submit', (e) => {
 $('name').addEventListener('keydown', (e) => { if (e.key === 'Escape') $('name').blur(); });
 $('name').addEventListener('input', () => { $('add-error').hidden = true; });
 $('refresh').addEventListener('click', pollAll);
-$('add').addEventListener('change', (e) => { if (e.target.name === 'site' && !usingKeys) $('name').focus(); });
+$('add').addEventListener('change', (e) => {
+  if (e.target.name !== 'site') return;
+  $('name').placeholder = sites[e.target.value].linksOnly ? 'Live video link' : 'Name or link';
+  $('add-error').hidden = true;
+  if (!usingKeys) $('name').focus();
+});
 $('chat-select').addEventListener('change', (e) => { state.chat = e.target.value; render(); });
 for (const button of document.querySelectorAll('.toggle')) {
   button.addEventListener('click', () => {

@@ -1,6 +1,6 @@
 # Twitch Multiview
 
-Watch up to 9 Twitch and Kick streams at once. No build step, no API keys.
+Watch up to 9 Twitch, Kick and YouTube streams at once. No build step, no API keys.
 
 ## Run
 
@@ -15,7 +15,7 @@ Then open <http://localhost:8080>. Use `localhost`, not `127.0.0.1`, and don't o
 
 ## Use
 
-- **Add** channels by name or link. Separate several with spaces or commas. For a typed name, pick Twitch or Kick below the box.
+- **Add** channels by name or link. Separate several with spaces or commas. For a typed name, pick Twitch or Kick by the box. For YouTube, paste the link to the live video.
 - **Click** a channel to watch it; click again to close it.
 - **Drag** a channel to reorder the list and the grid (or use the arrow keys on its handle).
 - **Click a window** to hear it, mute the others and switch chat to it. The speaker icon does the same, and mutes it again.
@@ -47,6 +47,10 @@ DecAPI's limit. Game, title and viewer count are only fetched for live channels.
 Kick channels are read from `https://kick.com/api/v2/channels/<channel>`. It works from a web page today, but
 Kick doesn't document it, so it may change. Kick's player can't be controlled from outside: switching its
 sound or pausing reloads that stream, its volume is set inside the player, and data saver doesn't affect it.
+
+YouTube tells who is live only to apps with an API key, so each YouTube entry is one video, added by link.
+Its title and channel come from `https://www.youtube.com/oembed`. Whether it's live, and when it ends, is known
+only while its window is open, so YouTube entries can't be starred or announced.
 
 DecAPI also reports misspelled or nonexistent channels as "offline", so the app checks the picture
 endpoint too: it answers "User not found", and the channel shows as "Not found".
