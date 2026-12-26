@@ -12,6 +12,7 @@ const AVATARS = STORE + '-avatars';
 const AVATAR_MS = 7 * 24 * 60 * 60 * 1000;
 // One panel at a time, on phones and upright tablets. These two queries match style.css.
 const phone = matchMedia('(max-width: 900px), (max-width: 1000px) and (max-height: 500px)');
+const upright = matchMedia('(max-width: 559px)');   // a phone held normally
 const sideways = matchMedia('(min-width: 560px) and (max-width: 1000px) and (max-height: 500px)');
 
 const $ = (id) => document.getElementById(id);
@@ -1254,6 +1255,14 @@ function sizeStage() {
   const tileW = (innerWidth - GAP * (cols + 1)) / cols;
   const need = rowCount * (tileW * 9 / 16 + BAR + GAP) + GAP;
   const dock = $('dock').offsetHeight;
+  // Twitch's own header and message box take 230 pixels of the chat, so on a phone the chat gets
+  // at least 350 and the streams only as much as they fill.
+  if (upright.matches && state.tab === 'chat') {
+    const room = Math.max(innerHeight * 0.3, innerHeight - $('tabs').offsetHeight - 350), area = [GAP, GAP, innerWidth - GAP * 2, room - GAP * 2];
+    const big = bigNames().length, boxes = big ? fitBig(big, n, ...area).boxes : fit(n, ...area);
+    stage.style.height = Math.ceil(Math.max(...boxes.map((b) => b.y + b.h)) - Math.min(...boxes.map((b) => b.y)) + GAP * 2) + 'px';
+    return;
+  }
   // Leave the panel enough room to read and write in chat.
   const most = Math.max(innerHeight * 0.4, Math.min(innerHeight * 0.66, innerHeight - 290)) - dock;
   stage.style.height = Math.round(bigNames().length ? most : Math.min(need, most)) + dock + 'px';
@@ -1645,6 +1654,7 @@ $('split').addEventListener('click', () => { state.split = true; render(); });
 $('unsplit').addEventListener('click', () => { state.split = false; render(); });
 $('chat2-select').addEventListener('change', (e) => { state.chat2 = e.target.value; render(); });
 phone.addEventListener('change', render);
+upright.addEventListener('change', render);
 // Turning the phone sideways always starts with video only.
 sideways.addEventListener('change', () => {
   if (sideways.matches) state.collapsed.panel = true;
