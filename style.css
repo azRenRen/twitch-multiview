@@ -192,7 +192,7 @@ h2 { margin: 0; font-size: clamp(26px, 4vw, 44px); line-height: 1.05; letter-spa
 input[type="range"] { width: 110px; flex: none; height: 24px; margin: 0; accent-color: var(--text); }
 input[type="range"]:disabled { opacity: .35; }
 body.full .side:not(.peek) { display: none; }
-@container stage (max-width: 480px) { #volume, #hearing { display: none; } #dock { justify-content: space-between; } }
+@container stage (max-width: 480px) { #volume, #hearing { display: none; } #dock { justify-content: space-between; } #saver { display: none; } }
 .unseen { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
 
 /* Dialogs */
@@ -234,6 +234,14 @@ dt { width: 64px; font-weight: 650; }
 dd { margin: 0; color: var(--soft); }
 #keys p { margin: 0; font-size: 14px; }
 @media (hover: none) { #keys { display: none; } }
+
+#mixer li { display: flex; align-items: center; gap: 10px; height: 52px; }
+#mixer .icon { margin: 0 0 0 -10px; }
+#mixer .on .icon { background: var(--air); color: #fff; }
+.who { flex: 1; display: flex; gap: 8px; color: var(--soft); }
+.on .who { color: var(--text); }
+#mixer input { width: 42%; }
+.own { width: 42%; color: var(--dim); font-size: 13px; }
 
 /* Layout pictures */
 .pics { display: flex; gap: 8px; }

@@ -21,10 +21,11 @@ const $ = (id) => document.getElementById(id);
 const state = Object.assign(
   { channels: [], active: [], big: [], bigCount: 0, chat: null, chat2: null, split: false,
     chatLeft: false, stars: [], opened: {}, closeEnded: true, collapsed: {}, tab: 'channels',
-    groups: [], volume: null, saver: false, hideOffline: false, notify: false, seenLive: [] }, load(readStore()));
-let lastHeard = null;              // what M unmutes
+    groups: [], volume: null, mix: false, volumes: {}, saver: false, hideOffline: false, notify: false, seenLive: [] }, load(readStore()));
+let lastHeard = [];                // what M unmutes
 let paused = false;
 let audio = null;                  // always starts silent: browsers block sound before a click
+let also = [];                     // others heard with it, when `mix` is on
 const info = new Map();            // channel -> { status, since, game, title, ... }
 const rows = new Map();            // channel -> list row
 const tiles = new Map();           // channel -> { el, player, ... }
@@ -54,9 +55,13 @@ function load(raw) {
         .filter((g) => g.name && g.channels.length),
       seenLive: (s.seenLive || []).filter((c) => active.includes(c)),
       volume: s.volume > 0 && s.volume <= 1 ? s.volume : null,
+      mix: !!s.mix, volumes: cleanVolumes(s.volumes, has),
       saver: !!s.saver, hideOffline: !!s.hideOffline, notify: !!s.notify,
     };
   } catch { return {}; }
+}
+function cleanVolumes(volumes, keep) {
+  return Object.fromEntries(Object.entries(volumes || {}).filter(([c, v]) => keep(c) && v > 0 && v <= 1));
 }
 // `setup` is missing from groups saved before it existed; those only open their streams.
 function cleanGroup(g) {
@@ -67,7 +72,8 @@ function cleanGroup(g) {
     setup: s && {
       bigCount: [1, 2].includes(s.bigCount) ? s.bigCount : 0,
       big: cleanIds(s.big).filter(inGroup),
-      heard: inGroup(s.heard) ? s.heard : null,
+      heard: inGroup(s.heard) ? s.heard : null, also: cleanIds(s.also).filter(inGroup),
+      mix: !!s.mix, volumes: cleanVolumes(s.volumes, inGroup),
       volume: s.volume > 0 && s.volume <= 1 ? s.volume : null,
       chat: one(s.chat), chat2: s.split ? one(s.chat2) : null, split: !!s.split, chatLeft: !!s.chatLeft,
       collapsed: { channels: !!s.collapsed?.channels, chat: !!s.collapsed?.chat },
@@ -322,7 +328,7 @@ function stopWatching(name) {
   state.active = state.active.filter((c) => c !== name);
   state.big = state.big.filter((c) => c !== name);
   state.seenLive = state.seenLive.filter((c) => c !== name);
-  if (audio === name) audio = null;
+  silence(name);
 }
 
 function toggleWatching(name) {
@@ -346,10 +352,35 @@ function moveChannel(name, index) {
   say(`${labelOf(name)}, position ${index + 1} of ${state.channels.length}`);
 }
 
+/* `audio` is the stream the volume slider and shortcuts act on. With "hear several at once"
+   on, choosing another stream adds it, and the earlier ones keep playing in `also`. */
+const heardNames = () => (audio ? [audio, ...also] : []);
+const isHeard = (name) => name === audio || also.includes(name);
+function silence(name) {
+  also = also.filter((c) => c !== name);
+  if (audio === name) audio = also.pop() || null;
+}
+function toggleSound(name) {
+  if (!isHeard(name)) return setAudio(name);
+  if (audio === name && !also.length) return setAudio(null);
+  silence(name);
+  say(`Muted ${labelOf(name)}`);
+  lastHeard = heardNames();
+  applyAudio();
+  render();
+}
+function setMix(on) {
+  state.mix = on;
+  if (!on) also = [];
+  applyAudio();
+  render();
+}
+
 function setAudio(name) {
   if (name !== audio) say(name ? `Now hearing ${labelOf(name)}` : 'Muted');
+  also = name && state.mix ? heardNames().filter((c) => c !== name) : [];
   audio = name;
-  if (name) lastHeard = name;
+  if (name) lastHeard = heardNames();
   if (name && !(splitOn() && state.chat2 === name)) state.chat = name;   // already showing below
   applyAudio();
   render();
@@ -404,7 +435,7 @@ function closeEnded(name) {
   const heard = audio === name;
   toggleWatching(name);
   // Don't leave someone in silence while other streams are still playing.
-  if (heard && state.active.length) setAudio(bigNames()[0] || state.active[0]);
+  if (heard && !audio && state.active.length) setAudio(bigNames()[0] || state.active[0]);
   toast(`${labelOf(name)} ended, so its window closed${audio && heard ? `. Now hearing ${labelOf(audio)}` : ''}`, () => {
     if (state.channels.includes(name) && !state.active.includes(name)) toggleWatching(name);
   }, 'Reopen');
@@ -420,7 +451,8 @@ function swapIn(old, name) {
   state.chat = swap(state.chat);
   state.chat2 = swap(state.chat2);
   audio = swap(audio);
-  if (audio) lastHeard = audio;
+  also = also.map(swap);
+  if (audio) lastHeard = heardNames();
   render();
   if (usingKeys) tiles.get(name)?.sound.focus();
   toast(`${labelOf(name)} replaced ${labelOf(old)}`, () => undo([]));
@@ -444,16 +476,18 @@ function swapWindows(a, b) {
 
 /* Everything about the screen that a group brings back, and that Undo returns to. */
 const takeSetup = () => structuredClone({
-  bigCount: state.bigCount, big: state.big, heard: audio, volume: state.volume,
+  bigCount: state.bigCount, big: state.big, heard: audio, also, volume: state.volume, mix: state.mix, volumes: state.volumes,
   chat: state.chat, chat2: state.chat2, split: state.split, chatLeft: state.chatLeft, collapsed: state.collapsed,
 });
-function applySetup({ heard, collapsed, ...rest }) {
+function applySetup({ heard, also: others, volumes, collapsed, ...rest }) {
   const listed = (c) => (state.channels.includes(c) ? c : null);
   Object.assign(state, structuredClone(rest), { chat: listed(rest.chat), chat2: listed(rest.chat2) });
   state.volume = rest.volume || state.volume;
   Object.assign(state.collapsed, collapsed);
+  Object.assign(state.volumes, volumes);
   audio = state.active.includes(heard) ? heard : null;
-  if (audio) lastHeard = audio;
+  also = audio && state.mix ? others.filter((c) => c !== audio && state.active.includes(c)) : [];
+  if (audio) lastHeard = heardNames();
 }
 // Returns a function that puts the screen back as it is now.
 function rememberScreen() {
@@ -480,7 +514,7 @@ function openGroup(g) {
   state.active = [...g.channels];
   if (g.setup) applySetup(g.setup);
   else {
-    if (!state.active.includes(audio)) audio = null;
+    heardNames().filter((c) => !state.active.includes(c)).forEach(silence);
     if (!state.active.includes(state.chat)) state.chat = null;
   }
   render();
@@ -489,8 +523,8 @@ function openGroup(g) {
   toast(`Opened ${g.name}`, hadStreams ? () => undo(g.channels) : null);
 }
 // "One big · Hearing xqc · 2 chats"
-function describeSetup({ bigCount, heard, split, collapsed }) {
-  return [['Equal windows', 'One big', 'Two big'][bigCount], heard ? `Hearing ${labelOf(heard)}` : 'Muted',
+function describeSetup({ bigCount, heard, also, split, collapsed }) {
+  return [['Equal windows', 'One big', 'Two big'][bigCount], heard ? `Hearing ${[heard, ...also].map(labelOf).join(', ')}` : 'Muted',
     collapsed.chat ? 'Chat hidden' : split ? '2 chats' : ''].filter(Boolean).join(' · ');
 }
 
@@ -498,7 +532,7 @@ function describeSetup({ bigCount, heard, split, collapsed }) {
 function watchOnly(names) {
   addToList(names);
   state.active = names.slice(0, MAX_ACTIVE);
-  if (!state.active.includes(audio)) audio = null;
+  heardNames().filter((c) => !state.active.includes(c)).forEach(silence);
   if (!state.active.includes(state.chat)) state.chat = null;
   render();
 }
@@ -686,7 +720,7 @@ function updateRow(name) {
   const on = state.active.includes(name);
   row.el.classList.toggle('live', live);
   row.el.classList.toggle('on', on);
-  row.el.classList.toggle('heard', audio === name);
+  row.el.classList.toggle('heard', isHeard(name));
   const unsure = i.status === 'unsure' && !i.missing;
   row.el.classList.toggle('unsure', unsure);
   row.el.querySelector('.name').textContent = titleOf(name);
@@ -774,11 +808,13 @@ function renderDock() {
   const use = (id, name) => $(id).querySelector('use').setAttribute('href', '#i-' + name);
   use('mute', audio ? 'sound' : 'muted');
   setLabel($('mute'), audio ? 'Mute (M)' : 'Unmute (M)');
-  const own = !!tiles.get(audio)?.player?.ownVolume;
+  const own = !!tiles.get(audio)?.player?.ownVolume, volume = volumeOf(audio);
   $('volume').disabled = !audio || own;
   $('volume').title = own ? `Change the volume inside ${siteOf(audio).name}'s player` : '';
-  if (state.volume) $('volume').value = Math.round(state.volume * 100);
-  $('hearing').textContent = audio ? labelOf(audio) : (none ? '' : 'Muted');
+  if (volume) $('volume').value = Math.round(volume * 100);
+  $('hearing').textContent = audio ? labelOf(audio) + (also.length ? ` + ${also.length} more` : '') : (none ? '' : 'Muted');
+  $('open-sound').disabled = none;
+  if ($('sound').open) renderMixer();
   use('pause', paused ? 'play' : 'pause');
   setLabel($('pause'), paused ? 'Play all (Space)' : 'Pause all (Space)');
   setLabel($('saver'), state.saver ? 'Data saver is on' : 'Data saver is off');
@@ -827,7 +863,7 @@ function renderTiles() {
   for (const name of state.active) {
     if (!tiles.has(name)) makeTile(name);
     const t = tiles.get(name);
-    const heard = audio === name, big = bigs.includes(name);
+    const heard = isHeard(name), big = bigs.includes(name);
     t.el.setAttribute('aria-label', labelOf(name));
     t.el.querySelector('.name').textContent = titleOf(name);
     setLabel(t.reload, `Reload ${labelOf(name)}`);
@@ -850,7 +886,7 @@ function makeTile(name) {
   const box = el('section', 'tile');
   const bar = el('div', 'bar');
   const video = el('div', 'video');
-  const sound = iconButton('muted', '', () => setAudio(audio === name ? null : name));
+  const sound = iconButton('muted', '', () => toggleSound(name));
   const focus = iconButton('focus', '', () => toggleBig(name));
   const game = el('span', 'game');
   const reload = iconButton('refresh', '', () => startPlayer(name));
@@ -977,7 +1013,7 @@ function applyQuality() {
   const bigs = bigNames();
   for (const [name, t] of tiles) {
     if (!t.ready) continue;
-    const want = state.saver && name !== audio && !bigs.includes(name);
+    const want = state.saver && !isHeard(name) && !bigs.includes(name);
     if (t.limited !== want && t.player.limit(want)) t.limited = want;
   }
 }
@@ -992,27 +1028,38 @@ function setPaused(value) {
 function setVolume(value) {
   if (!audio) return;
   if (tiles.get(audio).player?.ownVolume) return toast(`Change the volume inside ${siteOf(audio).name}'s player`);
-  state.volume = Math.min(1, Math.max(0.02, value));
-  const t = tiles.get(audio);
+  changeVolume(audio, value);
+}
+// One volume for whatever you hear, or one per stream when you hear several.
+const volumeOf = (name) => (state.mix && state.volumes[name]) || state.volume;
+function keepVolume(name, value) {
+  if (state.mix) state.volumes[name] = value; else state.volume = value;
+}
+function changeVolume(name, value) {
+  keepVolume(name, Math.min(1, Math.max(0.02, value)));
+  const t = tiles.get(name);
   t.setAt = Date.now();
-  t.player?.setVolume(state.volume);
+  t.player?.setVolume(volumeOf(name));
   save();
   renderDock();
 }
 
 function toggleMute() {
   if (audio) return setAudio(null);
-  const name = [lastHeard, ...bigNames(), state.chat].find((c) => state.active.includes(c)) || state.active[0];
-  if (name) setAudio(name);
+  const [main, ...others] = lastHeard.filter((c) => state.active.includes(c));
+  const name = [main, ...bigNames(), state.chat].find((c) => state.active.includes(c)) || state.active[0];
+  if (!name) return;
+  if (state.mix && main) { audio = main; also = others; }
+  setAudio(name);
 }
 
 function applyAudio(only) {
   for (const [name, t] of tiles) {
     if (!t.player || (only && only !== name)) continue;
-    const heard = name === audio;
+    const heard = isHeard(name), volume = volumeOf(name);
     t.setAt = Date.now();
     t.player.setMuted(!heard);
-    if (heard && state.volume) t.player.setVolume(state.volume);
+    if (heard && volume) t.player.setVolume(volume);
     else if (heard && t.ready && t.player.getVolume() === 0) t.player.setVolume(0.5);
   }
 }
@@ -1022,16 +1069,52 @@ setInterval(() => {
   for (const [name, t] of tiles) {
     if (!t.ready || Date.now() - t.setAt < 2500) continue;
     const muted = t.player.getMuted();
-    if (!muted && audio !== name) return setAudio(name);
-    if (muted && audio === name) return setAudio(null);
+    if (muted === isHeard(name)) return toggleSound(name);
     const volume = t.player.getVolume();
-    if (audio === name && volume > 0 && Math.abs(volume - (state.volume ?? -1)) > 0.01) {
-      state.volume = volume;
+    if (!muted && volume > 0 && Math.abs(volume - (volumeOf(name) ?? -1)) > 0.01) {
+      keepVolume(name, volume);
       save();
       renderDock();
     }
   }
 }, 1000);
+
+// The Sound window: every open stream with its own sound button and volume.
+function renderMixer() {
+  $('set-mix').checked = state.mix;
+  const list = $('mixer'), key = state.active.map(labelOf).join('\n');
+  if (list.dataset.key !== key) {                // rebuilding would interrupt a drag on a slider
+    list.dataset.key = key;
+    list.replaceChildren(...state.active.map((name) => {
+      const li = el('li'), text = el('span', 'who'), own = tiles.get(name)?.player?.ownVolume;
+      li.dataset.channel = name;
+      const button = iconButton('muted', '', () => toggleSound(name));
+      text.append(nameTag('span', name));
+      li.append(button, text);
+      if (own) li.append(el('span', 'own', `Volume is in ${siteOf(name).name}'s player`));
+      else {
+        const slider = el('input');
+        Object.assign(slider, { type: 'range', min: 2, max: 100 });
+        slider.setAttribute('aria-label', `${labelOf(name)} volume`);
+        slider.addEventListener('input', () => {
+          changeVolume(name, slider.value / 100);
+          if (!isHeard(name)) setAudio(name);
+        });
+        li.append(slider);
+      }
+      return li;
+    }));
+  }
+  for (const li of list.children) {
+    const name = li.dataset.channel, on = isHeard(name), button = li.querySelector('button'), slider = li.querySelector('input');
+    li.classList.toggle('on', on);
+    button.setAttribute('aria-pressed', on);
+    button.querySelector('use').setAttribute('href', on ? '#i-sound' : '#i-muted');
+    setLabel(button, on ? `Mute ${labelOf(name)}` : `Listen to ${labelOf(name)}`);
+    if (slider) slider.hidden = !state.mix && !on;       // otherwise there's only one volume to set
+    if (slider) slider.value = Math.round((volumeOf(name) || 0.5) * 100);
+  }
+}
 
 // On phones the stage is only as tall as its streams need, leaving room for the panel below.
 function sizeStage() {
@@ -1277,6 +1360,7 @@ $('tabs').addEventListener('click', (e) => {
 /* ---------- Dock, dialogs and shortcuts ---------- */
 
 $('mute').addEventListener('click', toggleMute);
+$('set-mix').addEventListener('change', (e) => setMix(e.target.checked));
 $('volume').addEventListener('input', (e) => setVolume(e.target.value / 100));
 $('pause').addEventListener('click', () => setPaused(!paused));
 $('sort').addEventListener('click', sortLiveFirst);
@@ -1351,6 +1435,7 @@ for (const dialog of document.querySelectorAll('dialog')) dialog.addEventListene
 for (const button of document.querySelectorAll('[data-open]')) {
   button.addEventListener('click', () => {
     renderGroups();
+    renderMixer();
     document.querySelector('[data-share="watch"]').disabled = !state.active.length;
     document.querySelector('[data-share="list"]').disabled = !state.channels.length;
     $(button.dataset.open).showModal();
@@ -1463,7 +1548,7 @@ document.addEventListener('keydown', (e) => {
   };
   const nth = state.active[e.key - 1];
   const run = nth && /^[1-9]$/.test(e.key) ? () => selectWindow(nth) : {
-    m: toggleMute, ' ': () => setPaused(!paused), f: toggleFull, l: side('channels'), c: side('chat'),
+    m: toggleMute, s: () => { if (state.active.length) $('open-sound').click(); }, ' ': () => setPaused(!paused), f: toggleFull, l: side('channels'), c: side('chat'),
     g: () => setBigCount((state.bigCount + 1) % 3),
     '-': step(-1), '+': step(1), '=': step(1),
     z: () => {
