@@ -1098,7 +1098,7 @@ function startPlayer(name) {
 const STUCK_MS = 20000, TRIES = 3;
 let cutOff = [];                   // windows that were playing when the connection dropped
 function reloadStuck(name, t) {
-  t.reloading = true;
+  t.reloading = Date.now();
   startPlayer(name);
   updateRow(name);
 }
@@ -1114,6 +1114,7 @@ setInterval(() => {
       continue;
     }
     t.goodAt = 0;
+    if (t.reloading && health !== 'stuck' && now - t.reloading > 15000) { t.reloading = 0; updateRow(name); }
     const wait = health !== 'stuck' || paused || document.hidden || !navigator.onLine
       || !state.autoReload || info.get(name)?.status === 'offline';
     if (wait || t.stuck) { t.stuckAt = 0; continue; }
