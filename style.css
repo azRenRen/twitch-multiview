@@ -156,6 +156,10 @@ h1 { font-size: 18px; margin: 0 4px 0 6px; overflow: hidden; text-overflow: elli
 .tile { position: absolute; container-type: inline-size; background: #000; border-radius: 6px; overflow: hidden; }
 .bar { display: flex; align-items: center; gap: 2px; height: 36px; padding: 0 4px 0 8px; background: var(--raised); cursor: grab; touch-action: none; user-select: none; -webkit-user-select: none; }
 .bar .avatar { width: 22px; height: 22px; margin-right: 6px; font-size: 11px; }
+.num { flex: none; min-width: 16px; margin-right: 4px; color: var(--dim); font-size: 13px; font-weight: 650; text-align: center; font-variant-numeric: tabular-nums; }
+.num:empty { display: none; }
+.audio .bar .num { color: #fff; }
+@media (hover: none) { .num { display: none; } }
 .bar .name { flex: 0 1 auto; }
 .bar .game { flex: 1 1 0; margin-left: 8px; color: var(--dim); font-size: 13px; }
 .offline .bar .name { color: var(--dim); }
@@ -169,7 +173,7 @@ h1 { font-size: 18px; margin: 0 4px 0 6px; overflow: hidden; text-overflow: elli
 .tile.drop { box-shadow: 0 0 0 3px var(--text); }
 #grid.busy iframe { pointer-events: none; }
 @container (max-width: 300px) { .bar .game { visibility: hidden; margin: 0; } .bar .reload { display: none; } .offline .bar .game { visibility: visible; margin-left: 6px; } }
-@container (max-width: 230px) { .bar .avatar, .bar .site { display: none; } .bar .icon { width: 28px; } }
+@container (max-width: 230px) { .bar .avatar, .bar .site { display: none; } .num { min-width: 0; margin-right: 6px; } .bar .icon { width: 28px; } }
 /* Tiny windows: tap to listen. The smallest keep only the enlarge button. */
 @container (max-width: 150px) { .bar .icon:not(.focus, .close) { display: none; } .bar .game { display: none; } .bar .name { flex: 1; font-size: 13px; } }
 .tile { display: flex; flex-direction: column; }
@@ -213,8 +217,22 @@ h2 { margin: 0; font-size: clamp(26px, 4vw, 44px); line-height: 1.05; letter-spa
 #hearing { flex: 1; margin-left: 8px; color: var(--dim); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 input[type="range"] { width: 110px; flex: none; height: 24px; margin: 0; accent-color: var(--text); }
 input[type="range"]:disabled { opacity: .35; }
+/* Button names */
+.names #dock { height: 60px; }
+.names #dock .icon { display: flex; flex-direction: column; justify-content: center; gap: 5px; width: auto; min-width: 52px; height: 52px; padding: 0 4px; font-weight: 600; }
+.names #dock .icon::after { content: attr(data-name); font-size: 11px; line-height: 1; white-space: nowrap; }
+.names #dock .wide span { display: none; }
+.names #stage-empty { bottom: 60px; }
+
+/* Resting: only the pictures stay. Everything is still there and still works. */
+.bar, #dock, #stage .divider { transition: opacity .25s; }
+.idle :is(.bar, #dock), .idle #stage .divider { opacity: 0; }
+.idle .tile.audio { box-shadow: none; }
+.idle, .idle #stage * { cursor: none; }
+.idle .tile iframe { pointer-events: none; }   /* so the page notices the mouse again */
+
 body.full .side:not(.peek) { display: none; }
-@container stage (max-width: 480px) { #volume, #hearing { display: none; } #dock { justify-content: space-between; } #saver { display: none; } }
+@container stage (max-width: 480px) { #volume, #hearing { display: none; } #dock { justify-content: space-between; } #dock #saver { display: none; } }
 .unseen { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
 
 /* Dialogs */
@@ -252,10 +270,10 @@ dialog .icon { width: 40px; height: 40px; margin-right: -8px; }
 [role="switch"]:focus-visible { outline-offset: 2px; }
 dl { margin: 0 0 14px; }
 dl div { display: flex; gap: 12px; padding: 5px 0; }
-dt { width: 64px; font-weight: 650; }
+dt { width: 84px; font-weight: 650; }
 dd { margin: 0; color: var(--soft); }
 #keys p { margin: 0; font-size: 14px; }
-@media (hover: none) { #keys { display: none; } }
+@media (hover: none) { #keys, #idle-row { display: none; } }
 
 #mixer li { display: flex; align-items: center; gap: 10px; height: 52px; }
 #mixer .icon { margin: 0 0 0 -10px; }
@@ -304,6 +322,8 @@ dd { margin: 0; color: var(--soft); }
   #stage.empty #grid { display: none; }
   #dock { padding: 0 8px; gap: 0; }
   #dock .icon { flex: 0 1 44px; height: 44px; padding: 0; }
+  .names #dock .icon { flex: 1 1 auto; min-width: 0; height: 52px; padding: 0; }
+  .names #dock .icon::after { font-size: 10px; }
   #dock .wide span { display: none; }
   #stage-empty { position: static; padding: 24px 16px 20px; }
   #stage-empty p { margin: 6px 0 0; font-size: 15px; }

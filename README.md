@@ -29,7 +29,10 @@ Then open <http://localhost:8080>. Use `localhost`, not `127.0.0.1`, and don't o
 - **Resize:** drag the line beside the big windows, the edges of the channel list and chat, or the line between two chats. Double-click a line to go back to automatic.
 - **Ended streams** say so on their window and offer a live channel from your list to take its place. They close after a few minutes unless you tap Keep, or turn this off in Settings.
 - **Groups** save the open windows under a name, with their order, layout, sound, volume and chats, and bring it all back in one tap.
-- **Share** makes a link to what's on screen, or to your whole list for copying it to another device.
+- **Share** makes a link to what's on screen or to your list. To back up or move everything (channels, stars, groups, settings), copy a link or save a file, and open it on the other device.
+- **Lock** the chat with the button above it, or the sound under Sound, so clicking windows doesn't change it.
+- **Frozen streams** on Twitch and YouTube reload by themselves. Kick's player doesn't report problems, so use the reload button there.
+- **Settings** can also show names under the buttons and fade the controls when idle.
 - **Go-live alerts** appear when a listed channel comes online; turn on browser notifications in Settings.
 - **Keyboard shortcuts** are listed in Settings (press `?`).
 

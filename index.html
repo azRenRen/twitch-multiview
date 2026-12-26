@@ -11,7 +11,7 @@
 <link rel="apple-touch-icon" href="icon-180.png">
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
 <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Archivo:wdth,wght@100..125,400..700&display=swap">
-<link rel="stylesheet" href="style.css?v=10">
+<link rel="stylesheet" href="style.css?v=11">
 </head>
 <body>
 <svg hidden>
@@ -24,6 +24,7 @@
   <symbol id="i-sound" viewBox="0 0 16 16"><path d="M2.5 6v4H5l3.5 3V3L5 6zM11 6a3 3 0 0 1 0 4M12.8 4a6 6 0 0 1 0 8"/></symbol>
   <symbol id="i-muted" viewBox="0 0 16 16"><path d="M2.5 6v4H5l3.5 3V3L5 6zM11 6.5l3 3M14 6.5l-3 3"/></symbol>
   <symbol id="i-mixer" viewBox="0 0 16 16"><path d="M4 2.5v5M4 10.5v3M8 2.5v2M8 7.5v6M12 2.5v6M12 11.5v2M2.5 9h3M6.5 6h3M10.5 10h3"/></symbol>
+  <symbol id="i-lock" viewBox="0 0 16 16"><path d="M3.5 7.5h9v6h-9zM5.5 7.5V5a2.5 2.5 0 0 1 5 0v2.5"/></symbol>
   <symbol id="i-more" viewBox="0 0 16 16"><path d="M8 3.5h.01M8 8h.01M8 12.5h.01"/></symbol>
   <symbol id="i-pause" viewBox="0 0 16 16"><path d="M5.5 3.5v9M10.5 3.5v9"/></symbol>
   <symbol id="i-play" viewBox="0 0 16 16"><path d="M5 3v10l8-5z"/></symbol>
@@ -70,17 +71,17 @@
     <div id="grid"><div id="divide" class="divider" role="separator" tabindex="0" aria-label="Size of the big windows" title="Drag to resize, double-click to reset" hidden></div></div>
     <div id="stage-empty"><h2></h2><p></p><ul id="picks"></ul></div>
     <div id="dock" role="toolbar" aria-label="Playback">
-      <button class="icon" id="mute"><svg><use href="#i-muted"/></svg></button>
+      <button class="icon" id="mute" data-name="Unmute"><svg><use href="#i-muted"/></svg></button>
       <input type="range" id="volume" min="2" max="100" value="50" aria-label="Volume">
       <span id="hearing"></span>
-      <button class="icon" id="open-sound" data-open="sound" title="Sound of each window (S)" aria-label="Sound of each window"><svg><use href="#i-mixer"/></svg></button>
-      <button class="icon" id="pause"><svg><use href="#i-pause"/></svg></button>
-      <button class="icon" id="saver"><svg><use href="#i-saver"/></svg></button>
-      <button class="icon" id="full" title="Full screen (F)" aria-label="Full screen"><svg><use href="#i-full"/></svg></button>
-      <button class="icon" data-open="layout" title="Layout (G)" aria-label="Layout"><svg><use href="#i-layout"/></svg></button>
-      <button class="icon wide" data-open="groups" title="Saved groups"><svg><use href="#i-groups"/></svg><span>Groups</span></button>
-      <button class="icon wide" data-open="share" title="Share"><svg><use href="#i-share"/></svg><span>Share</span></button>
-      <button class="icon" data-open="settings" title="Settings and shortcuts (?)" aria-label="Settings and shortcuts"><svg><use href="#i-settings"/></svg></button>
+      <button class="icon" id="open-sound" data-name="Sound" data-open="sound" title="Sound of each window (S)" aria-label="Sound of each window"><svg><use href="#i-mixer"/></svg></button>
+      <button class="icon" id="pause" data-name="Pause"><svg><use href="#i-pause"/></svg></button>
+      <button class="icon" id="saver" data-name="Save data"><svg><use href="#i-saver"/></svg></button>
+      <button class="icon" id="full" data-name="Full" title="Full screen (F)" aria-label="Full screen"><svg><use href="#i-full"/></svg></button>
+      <button class="icon" data-open="layout" data-name="Layout" title="Layout (G)" aria-label="Layout"><svg><use href="#i-layout"/></svg></button>
+      <button class="icon wide" data-open="groups" data-name="Groups" title="Saved groups" aria-label="Groups"><svg><use href="#i-groups"/></svg><span>Groups</span></button>
+      <button class="icon wide" data-open="share" data-name="Share" title="Share" aria-label="Share"><svg><use href="#i-share"/></svg><span>Share</span></button>
+      <button class="icon" data-open="settings" data-name="Settings" title="Settings and shortcuts (?)" aria-label="Settings and shortcuts"><svg><use href="#i-settings"/></svg></button>
     </div>
   </main>
 
@@ -94,6 +95,7 @@
     <header>
       <button class="icon toggle" data-side="chat" aria-controls="chat"><svg><use href="#i-right"/></svg></button>
       <select id="chat-select" aria-label="Chat channel"></select>
+      <button class="icon" id="lock-chat"><svg><use href="#i-lock"/></svg></button>
       <button class="icon" id="split" title="Show a second chat" aria-label="Show a second chat"><svg><use href="#i-split"/></svg></button>
       <a class="icon" id="popout" target="_blank" rel="noopener" title="Open this chat in its own window" aria-label="Open this chat in its own window"><svg><use href="#i-popout"/></svg></a>
     </header>
@@ -130,6 +132,7 @@
 <dialog id="sound" aria-labelledby="sound-title">
   <header><h2 id="sound-title">Sound</h2><button class="icon" data-close aria-label="Close"><svg><use href="#i-close"/></svg></button></header>
   <label class="set"><span><strong>Hear several at once</strong><span>Tap more windows to add their sound. Each keeps its own volume.</span></span><input type="checkbox" role="switch" id="set-mix"></label>
+  <label class="set"><span><strong>Lock the sound</strong><span>Clicking a window shows its chat but doesn't change what you hear. Speaker buttons still do.</span></span><input type="checkbox" role="switch" id="set-lock"></label>
   <ul id="mixer"></ul>
 </dialog>
 
@@ -147,7 +150,20 @@
 <dialog id="share" aria-labelledby="share-title">
   <header><h2 id="share-title">Share</h2><button class="icon" data-close aria-label="Close"><svg><use href="#i-close"/></svg></button></header>
   <button class="choice" data-share="watch"><strong>What's on screen</strong><span>A link that opens the same streams.</span></button>
-  <button class="choice" data-share="list"><strong>My whole channel list</strong><span>Open it on your phone or computer to copy your channels there.</span></button>
+  <button class="choice" data-share="list"><strong>My whole channel list</strong><span>A link that adds your channels to someone's list.</span></button>
+  <h3>Back up or move to another device</h3>
+  <p>Includes your channels, stars, groups and settings.</p>
+  <button class="choice" data-share="setup"><strong>A link with everything</strong><span>Open it on your other phone or computer.</span></button>
+  <button class="choice" id="save-file"><strong>Save a backup file</strong></button>
+  <button class="choice" id="open-file"><strong>Restore from a file</strong></button>
+  <input type="file" id="backup-file" accept=".json,application/json" hidden>
+</dialog>
+
+<dialog id="restore" aria-labelledby="restore-title">
+  <header><h2 id="restore-title">Restore a backup</h2><button class="icon" data-close aria-label="Close"><svg><use href="#i-close"/></svg></button></header>
+  <p></p>
+  <button class="choice" data-restore="add"><strong>Add to what I have</strong><span>Keeps your channels, groups and settings.</span></button>
+  <button class="choice" data-restore="replace"><strong>Replace everything</strong><span>Your list, stars, groups and settings become the backup's.</span></button>
 </dialog>
 
 <dialog id="settings" aria-labelledby="settings-title">
@@ -155,11 +171,15 @@
   <label class="set"><span><strong>Save data</strong><span>Windows you aren't listening to or enlarging play at up to 480p. Works on Twitch streams.</span></span><input type="checkbox" role="switch" id="set-saver"></label>
   <label class="set"><span><strong>Hide offline channels</strong><span>They come back when they go live.</span></span><input type="checkbox" role="switch" id="set-hide"></label>
   <label class="set"><span><strong>Close ended streams</strong><span>A window closes a few minutes after its stream ends.</span></span><input type="checkbox" role="switch" id="set-close"></label>
+  <label class="set"><span><strong>Reload frozen streams</strong><span>Restarts a Twitch or YouTube window that stops loading.</span></span><input type="checkbox" role="switch" id="set-reload"></label>
+  <label class="set"><span><strong>Show button names</strong><span>Adds a word under each button in the bottom bar.</span></span><input type="checkbox" role="switch" id="set-names"></label>
+  <label class="set" id="idle-row"><span><strong>Fade controls when idle</strong><span>Title bars and the bottom bar fade after 3 seconds without mouse or keys.</span></span><input type="checkbox" role="switch" id="set-idle"></label>
   <label class="set" id="notify-row"><span><strong>Go-live notifications</strong><span>Alerts you from other tabs too, while this page stays open.</span></span><input type="checkbox" role="switch" id="set-notify"></label>
   <section id="keys">
     <h3>Keyboard shortcuts</h3>
     <dl>
       <div><dt>1 – 9</dt><dd>Listen to that window</dd></div>
+      <div><dt>Shift 1 – 9</dt><dd>Make that window big or small</dd></div>
       <div><dt>M</dt><dd>Mute or unmute</dd></div>
       <div><dt>− / +</dt><dd>Volume</dd></div>
       <div><dt>S</dt><dd>Sound of each window</dd></div>
@@ -180,7 +200,7 @@
 <div id="toast" role="status" hidden><span></span><button type="button">Undo</button></div>
 
 <script src="https://player.twitch.tv/js/embed/v1.js"></script>
-<script src="sites.js?v=10"></script>
-<script src="app.js?v=10"></script>
+<script src="sites.js?v=11"></script>
+<script src="app.js?v=11"></script>
 </body>
 </html>

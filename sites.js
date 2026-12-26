@@ -22,6 +22,7 @@
                         on.failed() if it fails later. close() is optional.
                         ownVolume: true means the volume can only be set inside the player.
                         limit(true) caps the quality and returns false if it can't yet.
+                        health() is optional: 'playing', 'stuck' or anything else.
      exactCase          upper and lower case matter in names
      linksOnly, help    typed names can't be added; help says what to paste instead
      needsPlayer        live status is only known while its window is open; on.changed() says
@@ -137,11 +138,15 @@ sites.twitch = {
       width: '100%', height: '100%', autoplay: true, muted: true,
     });
     p.addEventListener(Twitch.Player.READY, on.ready);
-    p.addEventListener(Twitch.Player.PLAYING, on.playing);
+    let failed = false;
+    p.addEventListener(Twitch.Player.PLAYING, () => { failed = false; on.playing(); });
+    p.addEventListener(Twitch.Player.ERROR, () => { failed = true; });
     return {
       play: () => p.play(), pause: () => p.pause(),
       setMuted: (m) => p.setMuted(m), getMuted: () => p.getMuted(),
       setVolume: (v) => p.setVolume(v), getVolume: () => p.getVolume(),
+      // A player that gave up without an error looks just like one the viewer paused.
+      health: () => (failed ? 'stuck' : { Playing: 'playing', Buffering: 'stuck' }[p.getPlayerState?.()?.playback]),
       limit(on) {
         if (!on) { p.setQuality('auto'); return true; }
         const height = (q) => q.height || parseInt(q.name, 10) || 0;
@@ -312,7 +317,7 @@ sites.yt = {
   async picture(id) { return await videos.ask(id) && `https://i.ytimg.com/vi/${id}/mqdefault.jpg`; },
 
   player(box, id, on) {
-    let p = null, ready = false, closed = false;
+    let p = null, ready = false, closed = false, failed = false;
     const spot = document.createElement('div');
     box.append(spot);
     const note = (state) => {
@@ -327,9 +332,11 @@ sites.yt = {
         playerVars: { autoplay: 1, mute: 1, playsinline: 1, origin: location.origin },
         events: {
           onReady: () => { if (closed) return; ready = true; on.ready(); },
+          onError: ({ data }) => { failed = data === 5; },   // the others won't get better
           onStateChange: ({ data }) => {
             if (data === YT.PlayerState.ENDED) note('ended');
             if (data !== YT.PlayerState.PLAYING) return;
+            failed = false;
             note(p.getVideoData?.().isLive ? 'live' : '');
             on.playing();
           },
@@ -341,6 +348,7 @@ sites.yt = {
       play: () => run(() => p.playVideo()), pause: () => run(() => p.pauseVideo()),
       setMuted: (m) => run(() => (m ? p.mute() : p.unMute())), getMuted: () => ready && p.isMuted(),
       setVolume: (v) => run(() => p.setVolume(Math.round(v * 100))), getVolume: () => p.getVolume() / 100,
+      health: () => (failed ? 'stuck' : ready ? { 1: 'playing', 3: 'stuck' }[p.getPlayerState?.()] : ''),
       limit: () => true,           // YouTube already fits the quality to the window's size
       close() { closed = true; youtubeOpen.delete(id); },
     };

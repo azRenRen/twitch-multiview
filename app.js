@@ -21,7 +21,8 @@ const $ = (id) => document.getElementById(id);
 const state = Object.assign(
   { channels: [], active: [], big: [], bigCount: 0, chat: null, chat2: null, split: false,
     chatLeft: false, stars: [], opened: {}, closeEnded: true, collapsed: {}, tab: 'channels',
-    groups: [], volume: null, mix: false, volumes: {}, sizes: {}, saver: false, hideOffline: false, notify: false, seenLive: [] }, load(readStore()));
+    groups: [], volume: null, mix: false, volumes: {}, sizes: {}, saver: false, hideOffline: false, notify: false, autoReload: true,
+    names: false, autoHide: false, lockSound: false, lockChat: false, seenLive: [] }, load(readStore()));
 let lastHeard = [];                // what M unmutes
 let paused = false;
 let audio = null;                  // always starts silent: browsers block sound before a click
@@ -58,6 +59,8 @@ function load(raw) {
       mix: !!s.mix, volumes: cleanVolumes(s.volumes, has),
       sizes: cleanSizes(s.sizes),
       saver: !!s.saver, hideOffline: !!s.hideOffline, notify: !!s.notify,
+      autoReload: s.autoReload !== false, names: !!s.names, autoHide: !!s.autoHide,
+      lockSound: !!s.lockSound, lockChat: !!s.lockChat,
     };
   } catch { return {}; }
 }
@@ -74,7 +77,7 @@ function cleanGroup(g) {
   const channels = cleanIds(g?.channels).slice(0, MAX_ACTIVE), s = g?.setup;
   const inGroup = (c) => channels.includes(c), one = (c) => cleanIds([c])[0] || null;
   return {
-    name: String(g?.name || ''), channels,
+    name: String(g?.name || '').slice(0, 60), channels,
     setup: s && {
       bigCount: [1, 2].includes(s.bigCount) ? s.bigCount : 0,
       big: cleanIds(s.big).filter(inGroup),
@@ -83,6 +86,7 @@ function cleanGroup(g) {
       sizes: s.sizes && cleanSizes(s.sizes),
       volume: s.volume > 0 && s.volume <= 1 ? s.volume : null,
       chat: one(s.chat), chat2: s.split ? one(s.chat2) : null, split: !!s.split, chatLeft: !!s.chatLeft,
+      lockSound: !!s.lockSound, lockChat: !!s.lockChat,
       collapsed: { channels: !!s.collapsed?.channels, chat: !!s.collapsed?.chat },
     },
   };
@@ -99,8 +103,9 @@ function save() {
 /* Every open tab saves to the same place. The list, stars, groups and settings are shared;
    what's playing belongs to each tab. If another tab saved since we last looked, keep both
    tabs' changes: start from theirs, then redo what changed here since `base`. */
-const shared = ({ channels, stars, groups, opened, closeEnded, hideOffline, notify }) =>
-  structuredClone({ channels, stars, groups, opened, closeEnded, hideOffline, notify });
+const SETTINGS = ['closeEnded', 'hideOffline', 'notify', 'autoReload', 'names', 'autoHide'];
+const pickKeys = (from, keys) => structuredClone(Object.fromEntries(keys.map((k) => [k, from[k]])));
+const shared = (from) => pickKeys(from, ['channels', 'stars', 'groups', 'opened', ...SETTINGS]);
 const same = (a, b) => JSON.stringify(a) === JSON.stringify(b);
 let stored = readStore();
 let base = shared(state);
@@ -126,7 +131,7 @@ function mergeTabs(raw) {
   state.groups = mergeList(state.groups, base.groups, theirs.groups, (g) => g.name.toLowerCase());
   state.opened = { ...theirs.opened, ...state.opened };
   for (const c in theirs.opened) state.opened[c] = Math.max(theirs.opened[c], state.opened[c]);
-  for (const key of ['closeEnded', 'hideOffline', 'notify']) if (state[key] === base[key]) state[key] = theirs[key];
+  for (const key of SETTINGS) if (state[key] === base[key]) state[key] = theirs[key];
   base = theirs;
   if (same(before, shared(state))) return false;
   const listed = (c) => state.channels.includes(c);
@@ -262,6 +267,11 @@ function toast(message, undo, label = 'Undo') {
 const justAdded = new Set();
 
 function addChannels(text, site) {
+  const backup = parseSetup(text);
+  if (backup) {
+    offerRestore(backup);
+    return true;
+  }
   const link = parseShared(text);
   if (link) {
     openShared(link);
@@ -341,14 +351,14 @@ function stopWatching(name) {
 function toggleWatching(name) {
   if (state.active.includes(name)) {
     stopWatching(name);
-    if (state.chat === name) state.chat = null;   // move chat to a stream still on screen
+    if (state.chat === name && !state.lockChat) state.chat = null;   // move chat to a stream still on screen
   } else if (state.active.length >= MAX_ACTIVE) {
     toast(`You can watch ${MAX_ACTIVE} streams at once. Close one first.`);
     return;
   } else {
     if (!state.active.length) state.collapsed.panel = false;   // stay in the list to pick more
     state.active.push(name);
-    if (!state.active.includes(state.chat)) state.chat = name;
+    if (!state.active.includes(state.chat) && !(state.lockChat && state.chat)) state.chat = name;
   }
   render();
 }
@@ -384,12 +394,15 @@ function setMix(on) {
   render();
 }
 
+function followChat(name) {
+  if (!state.lockChat && !(splitOn() && state.chat2 === name)) state.chat = name;   // already showing below
+}
 function setAudio(name) {
   if (name !== audio) say(name ? `Now hearing ${labelOf(name)}` : 'Muted');
   also = name && state.mix ? heardNames().filter((c) => c !== name) : [];
   audio = name;
   if (name) lastHeard = heardNames();
-  if (name && !(splitOn() && state.chat2 === name)) state.chat = name;   // already showing below
+  if (name) followChat(name);
   applyAudio();
   render();
 }
@@ -430,6 +443,8 @@ function toggleStar(name) {
   toast(on ? `${labelOf(name)} will open by itself when it goes live` : `${labelOf(name)} won't open by itself anymore`);
 }
 function openFavorite(name, since) {
+  const i = info.get(name);
+  if (i?.restored) { state.opened[name] = since; i.restored = false; }   // a backup shouldn't open everything at once
   if (!state.stars.includes(name) || Math.abs(since - (state.opened[name] || 0)) < SAME_STREAM_MS) return false;
   if (!state.active.includes(name) && state.active.length >= MAX_ACTIVE) return false;
   state.opened[name] = since;
@@ -468,8 +483,10 @@ function swapIn(old, name) {
 
 // Clicking a window: hear it and show its chat.
 function selectWindow(name) {
-  if (state.tab !== 'chat') { state.tab = 'chat'; render(); }   // phones show one panel at a time
-  setAudio(name);
+  if (state.tab !== 'chat' && !state.lockChat) { state.tab = 'chat'; render(); }   // phones show one panel at a time
+  if (!state.lockSound) return setAudio(name);
+  followChat(name);
+  render();
 }
 
 // Two windows trade places. The list follows; channels that aren't playing keep their spot.
@@ -485,7 +502,8 @@ function swapWindows(a, b) {
 /* Everything about the screen that a group brings back, and that Undo returns to. */
 const takeSetup = () => structuredClone({
   bigCount: state.bigCount, big: state.big, heard: audio, also, volume: state.volume, mix: state.mix, volumes: state.volumes, sizes: state.sizes,
-  chat: state.chat, chat2: state.chat2, split: state.split, chatLeft: state.chatLeft, collapsed: state.collapsed,
+  chat: state.chat, chat2: state.chat2, split: state.split, chatLeft: state.chatLeft,
+  lockSound: state.lockSound, lockChat: state.lockChat, collapsed: state.collapsed,
 });
 function applySetup({ heard, also: others, volumes, sizes, collapsed, ...rest }) {
   const listed = (c) => (state.channels.includes(c) ? c : null);
@@ -579,12 +597,13 @@ function render() {
     state.big = [...new Set([...chosen, ...state.active])].slice(0, state.bigCount);
   }
   state.seenLive = state.active.filter((c) => state.seenLive.includes(c) || info.get(c)?.status === 'live');
+  if (!state.chat) state.lockChat = false;
   if (!state.chat) state.chat = state.active[0] || state.channels[0] || null;
   save();
   renderList();
+  renderSides();                   // sets the room the streams get
   renderTiles();
   renderChat();
-  renderSides();
   renderEmpty();
   renderDock();
 }
@@ -762,7 +781,7 @@ function updateRow(name) {
 function paintBar(t, i) {
   const off = i.status === 'offline';
   t.el.classList.toggle('offline', off);
-  t.game.textContent = off ? (i.ended ? 'Ended' : 'Offline') : gameLine(i) || i.title || '';
+  t.game.textContent = t.reloading ? 'Reloading…' : off ? (i.ended ? 'Ended' : 'Offline') : gameLine(i) || i.title || '';
 }
 
 // A window with nothing on offers someone who is live instead, favorites first.
@@ -771,10 +790,12 @@ function paintNotices() {
     .sort((a, b) => state.stars.includes(b) - state.stars.includes(a));
   for (const [name, t] of tiles) {
     const i = info.get(name) || {};
-    const show = i.status === 'offline' && !t.kept && (i.ended || live.length > 0);
-    const key = show ? [!!i.ended, ...live.map(labelOf)].join() : '';
+    const over = i.status === 'offline' && !t.kept && (i.ended || live.length > 0);
+    const kind = over ? (i.ended ? 'ended' : 'offline') : t.stuck ? 'stuck' : '';
+    const show = kind !== '';
+    const key = kind === 'stuck' ? kind : show ? [kind, ...live.map(labelOf)].join() : '';
     if (t.notice.dataset.key === key) continue;
-    if (i.ended && show && !t.notice.dataset.key?.startsWith('true')) say(`${labelOf(name)} ended`);
+    if (kind === 'ended' && !t.notice.dataset.key?.startsWith('ended')) say(`${labelOf(name)} ended`);
     const focused = t.notice.contains(document.activeElement);
     t.notice.dataset.key = key;
     t.notice.hidden = !show;
@@ -787,6 +808,11 @@ function paintNotices() {
       b.addEventListener('click', onClick);
       return b;
     };
+    if (kind === 'stuck') {
+      t.notice.append(el('strong', '', "Won't play"), button('solid', 'Try again', () => { t.tries = 0; startPlayer(name); }),
+        button('plain', 'Dismiss', () => { t.stuck = false; paintNotices(); }));
+      continue;
+    }
     t.notice.append(el('strong', '', i.ended ? 'Stream ended' : 'Offline'));
     if (live.length) {
       const watch = button('solid', `Watch ${titleOf(live[0])}`, () => swapIn(name, live[0]));
@@ -832,12 +858,18 @@ function renderDock() {
   $('set-saver').checked = state.saver;
   $('set-hide').checked = state.hideOffline;
   $('set-close').checked = state.closeEnded;
+  $('set-reload').checked = state.autoReload;
+  $('set-names').checked = state.names;
+  $('set-idle').checked = state.autoHide;
+  $('mute').dataset.name = audio ? 'Mute' : 'Unmute';
+  $('pause').dataset.name = paused ? 'Play' : 'Pause';
   for (const b of document.querySelectorAll('[data-big]')) b.setAttribute('aria-pressed', +b.dataset.big === state.bigCount);
   for (const b of document.querySelectorAll('[data-chat]')) b.setAttribute('aria-pressed', (b.dataset.chat === 'left') === state.chatLeft);
   $('set-notify').checked = state.notify;
 }
 
 function renderSides() {
+  document.body.classList.toggle('names', state.names);
   for (const button of document.querySelectorAll('.toggle')) {
     const side = button.dataset.side;
     const closed = !!state.collapsed[side];
@@ -903,9 +935,10 @@ function renderTiles() {
     if (siteOf(name).needsPlayer && state.channels.includes(name)) checkLive(name);
   }
   const bigs = bigNames();
-  for (const name of state.active) {
+  for (const [at, name] of state.active.entries()) {
     if (!tiles.has(name)) makeTile(name);
     const t = tiles.get(name);
+    t.num.textContent = state.active.length > 1 ? at + 1 : '';
     const heard = isHeard(name), big = bigs.includes(name);
     t.el.setAttribute('aria-label', labelOf(name));
     t.el.querySelector('.name').textContent = titleOf(name);
@@ -946,8 +979,10 @@ function makeTile(name) {
     if (usingKeys) (tiles.get(next)?.close || rows.get(name)?.pick)?.focus();
   });
   close.classList.add('close');
-  bar.append(avatar(name), nameTag('span', name), game, sound, focus, reload, close);
-  tiles.set(name, { el: box, video, notice, close, reload, sound, focus, game, player: null, ready: false, setAt: 0, limited: false, openedAt: Date.now() });
+  const num = el('span', 'num');
+  num.setAttribute('aria-hidden', 'true');
+  bar.append(num, avatar(name), nameTag('span', name), game, sound, focus, reload, close);
+  tiles.set(name, { el: box, video, notice, close, reload, sound, focus, game, num, player: null, tries: 0, ready: false, setAt: 0, limited: false, openedAt: Date.now() });
   paintBar(tiles.get(name), info.get(name) || {});
   $('grid').append(box);
   sizeStage();
@@ -1038,6 +1073,8 @@ function startPlayer(name) {
   t.player = null;
   t.ready = false;
   t.limited = false;
+  t.stuckAt = 0;
+  if (t.stuck) { t.stuck = false; paintNotices(); }
   const site = siteOf(name);
   const failure = () => el('p', '', `${site.name}'s player didn't load. Check your connection or ad blocker, then reload the page.`);
   const current = () => t.player && t.player === player;
@@ -1055,6 +1092,47 @@ function startPlayer(name) {
   applyAudio(name);
   if (!player) t.video.append(failure());
 }
+
+/* Reload a player that stays stuck: after 20 seconds, then 40, then 80, then ask. It only acts
+   on what the player itself reports as buffering or broken, so a paused one is left alone. */
+const STUCK_MS = 20000, TRIES = 3;
+let cutOff = [];                   // windows that were playing when the connection dropped
+function reloadStuck(name, t) {
+  t.reloading = true;
+  startPlayer(name);
+  updateRow(name);
+}
+setInterval(() => {
+  const now = Date.now();
+  for (const [name, t] of tiles) {
+    const health = t.player?.health?.();
+    if (health === 'playing') {
+      t.stuckAt = 0;
+      t.goodAt ||= now;
+      if (now - t.goodAt > 60000) t.tries = 0;
+      if (t.reloading || t.stuck) { t.reloading = t.stuck = false; updateRow(name); paintNotices(); }
+      continue;
+    }
+    t.goodAt = 0;
+    const wait = health !== 'stuck' || paused || document.hidden || !navigator.onLine
+      || !state.autoReload || info.get(name)?.status === 'offline';
+    if (wait || t.stuck) { t.stuckAt = 0; continue; }
+    t.stuckAt ||= now;
+    if (now - t.stuckAt < STUCK_MS * 2 ** Math.min(t.tries, TRIES - 1)) continue;
+    if (t.tries < TRIES) { t.tries++; reloadStuck(name, t); }
+    else { t.stuck = true; t.reloading = false; updateRow(name); paintNotices(); }
+  }
+}, 1000);
+addEventListener('offline', () => {
+  cutOff = [...tiles].filter(([, t]) => t.player?.health && !paused && t.goodAt).map(([name]) => name);
+});
+addEventListener('online', () => setTimeout(() => {
+  for (const name of cutOff) {
+    const t = tiles.get(name);
+    if (state.autoReload && t && !paused && t.player?.health?.() !== 'playing') reloadStuck(name, t);
+  }
+  cutOff = [];
+}, 4000));
 
 function applyQuality() {
   const bigs = bigNames();
@@ -1131,6 +1209,7 @@ setInterval(() => {
 // The Sound window: every open stream with its own sound button and volume.
 function renderMixer() {
   $('set-mix').checked = state.mix;
+  $('set-lock').checked = state.lockSound;
   const list = $('mixer'), key = state.active.map(labelOf).join('\n');
   if (list.dataset.key !== key) {                // rebuilding would interrupt a drag on a slider
     list.dataset.key = key;
@@ -1378,6 +1457,9 @@ function renderChat() {
   $('popout').hidden = !state.chat;
   if (state.chat) $('popout').href = siteOf(state.chat).popout(nameOf(state.chat));
   $('split').hidden = two || !state.chat;
+  $('lock-chat').hidden = !state.chat;
+  $('lock-chat').setAttribute('aria-pressed', state.lockChat);
+  setLabel($('lock-chat'), state.lockChat ? 'Unlock: let this chat follow the window you click' : 'Lock this chat, so clicking windows doesn\'t change it');
   $('chat2').hidden = !two || !state.chat2;
   fillChatSelect($('chat2-select'), state.chat2);
   lazyChat($('chat2-body'), two ? state.chat2 : null);
@@ -1502,6 +1584,12 @@ $('tabs').addEventListener('click', (e) => {
 /* ---------- Dock, dialogs and shortcuts ---------- */
 
 $('mute').addEventListener('click', toggleMute);
+$('set-lock').addEventListener('change', (e) => { state.lockSound = e.target.checked; render(); });
+$('lock-chat').addEventListener('click', () => {
+  state.lockChat = !state.lockChat;
+  render();
+  toast(state.lockChat ? `Chat stays on ${labelOf(state.chat)}` : 'Chat follows the window you click');
+});
 $('set-mix').addEventListener('change', (e) => setMix(e.target.checked));
 $('volume').addEventListener('input', (e) => setVolume(e.target.value / 100));
 $('pause').addEventListener('click', () => setPaused(!paused));
@@ -1516,6 +1604,35 @@ $('saver').addEventListener('click', () => setSaver(!state.saver));
 $('set-saver').addEventListener('change', (e) => setSaver(e.target.checked));
 $('set-hide').addEventListener('change', (e) => { state.hideOffline = e.target.checked; render(); });
 $('set-close').addEventListener('change', (e) => { state.closeEnded = e.target.checked; render(); });
+for (const [id, key] of [['set-reload', 'autoReload'], ['set-names', 'names'], ['set-idle', 'autoHide']]) {
+  $(id).addEventListener('change', (e) => { state[key] = e.target.checked; render(); wake(); });
+}
+
+// Fade the controls when the mouse and keyboard rest. Movement inside a player isn't visible
+// from here, so while faded the players let the mouse through to the page.
+const hasMouse = matchMedia('(hover: hover)');
+let idleTimer, idleAt = 0, mouseAt = '';
+function wake(e) {
+  if (e?.type.startsWith('mouse')) {
+    const at = e.screenX + ',' + e.screenY;
+    if (at === mouseAt) return;    // the page moved, not the mouse
+    mouseAt = at;
+    // Fading itself reports where the mouse already was.
+    if (document.body.classList.contains('idle') && Date.now() - idleAt < 300) return;
+  }
+  document.body.classList.remove('idle');
+  clearTimeout(idleTimer);
+  if (!state.autoHide || !hasMouse.matches) return;
+  idleTimer = setTimeout(() => {
+    const inUse = !state.active.length || document.querySelector('dialog[open]') || document.body.classList.contains('sizing')
+      || $('grid').classList.contains('busy') || document.activeElement?.matches('input:not([type="range"]), select');
+    if (inUse) return wake();
+    idleAt = Date.now();
+    document.body.classList.add('idle');
+  }, 3000);
+}
+for (const type of ['mousemove', 'mouseover', 'pointerdown', 'keydown']) addEventListener(type, wake, true);
+
 $('layout').addEventListener('click', (e) => {
   const { big, chat } = e.target.closest('button')?.dataset || {};
   if (big) setBigCount(+big);
@@ -1584,7 +1701,7 @@ for (const button of document.querySelectorAll('[data-open]')) {
     renderGroups();
     renderMixer();
     document.querySelector('[data-share="watch"]').disabled = !state.active.length;
-    document.querySelector('[data-share="list"]').disabled = !state.channels.length;
+    for (const b of [document.querySelector('[data-share="list"]'), document.querySelector('[data-share="setup"]'), $('save-file')]) b.disabled = !state.channels.length;
     $(button.dataset.open).showModal();
   });
 }
@@ -1643,8 +1760,8 @@ $('group-form').addEventListener('submit', (e) => {
 for (const button of document.querySelectorAll('[data-share]')) {
   button.addEventListener('click', async () => {
     const what = button.dataset.share;
-    const names = what === 'watch' ? state.active : state.channels;
-    const url = `${location.origin}${location.pathname}#${what}=${names.join()}`;
+    const value = what === 'watch' ? state.active.join() : what === 'list' ? state.channels.join() : packSetup();
+    const url = `${location.origin}${location.pathname}#${what}=${value}`;
     $('share').close();
     if (phone.matches && navigator.share) {
       try { await navigator.share({ title: 'Twitch Multiview', url }); } catch { /* cancelled */ }
@@ -1654,6 +1771,89 @@ for (const button of document.querySelectorAll('[data-share]')) {
     catch { prompt('Copy this link:', url); }
   });
 }
+
+/* Backups hold the list, stars, groups and settings, not what's on screen. They come as a
+   file, or as a link (#setup=…) that never leaves the browser: servers don't see that part. */
+const BACKUP = ['channels', 'stars', 'groups', 'closeEnded', 'hideOffline', 'autoReload', 'names', 'autoHide',
+  'saver', 'chatLeft', 'split', 'bigCount', 'mix', 'volume', 'volumes'];
+const backupText = () => JSON.stringify({ app: STORE, version: 1, ...pickKeys(state, BACKUP) });
+const packSetup = () => btoa(String.fromCharCode(...new TextEncoder().encode(backupText())))
+  .replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+function readBackup(text) {
+  try {
+    const raw = JSON.parse(text);
+    const clean = raw?.app === STORE && load(text);
+    return clean && clean.channels?.length + clean.groups?.length ? pickKeys(clean, BACKUP) : null;
+  } catch { return null; }
+}
+function parseSetup(text) {
+  const m = text.match(/#setup=([\w-]+)/);
+  if (!m) return null;
+  try {
+    const bytes = Uint8Array.from(atob(m[1].replace(/-/g, '+').replace(/_/g, '/')), (c) => c.charCodeAt(0));
+    return readBackup(new TextDecoder().decode(bytes)) || 'bad';
+  } catch { return 'bad'; }
+}
+const count = (n, word) => `${n} ${word}${n === 1 ? '' : 's'}`;
+
+function restore(backup, replace) {
+  const before = structuredClone(state), heard = heardNames();
+  const fresh = backup.channels.filter((c) => !before.channels.includes(c));
+  if (replace) {
+    before.active.filter((c) => !backup.channels.includes(c)).forEach(stopWatching);
+    Object.assign(state, structuredClone(backup));
+    if (!state.channels.includes(state.chat)) state.chat = null;
+    if (!state.channels.includes(state.chat2)) state.chat2 = null;
+    if (!state.mix) also = [];
+  } else {
+    state.channels.push(...fresh);
+    state.stars = [...new Set([...state.stars, ...backup.stars])];
+    for (const g of backup.groups) {
+      const taken = (name) => state.groups.find((x) => x.name.toLowerCase() === name.toLowerCase());
+      if (same(taken(g.name), g)) continue;
+      let name = g.name;
+      for (let n = 2; taken(name); n++) name = `${g.name} (${n})`;
+      state.groups.push({ ...g, name });
+    }
+  }
+  for (const c of state.stars) if (!before.stars.includes(c)) info.set(c, { ...info.get(c), restored: true });
+  fresh.forEach((c) => { checkLive(c); loadAvatar(c); });
+  render();
+  applyAudio();
+  toast(replace ? `Restored ${count(backup.channels.length, 'channel')} and ${count(backup.groups.length, 'group')}` : 'Added the backup to what you have', () => {
+    Object.assign(state, before);
+    [audio = null, ...also] = heard;
+    render();
+    applyAudio();
+  });
+}
+// An app with nothing in it is simply filled. Otherwise ask.
+function offerRestore(backup) {
+  if (backup === 'bad') return toast("That backup can't be read. It may be incomplete.");
+  if (!state.channels.length && !state.groups.length) return restore(backup, true);
+  $('restore').querySelector('p').textContent = `This backup has ${count(backup.channels.length, 'channel')}, ${count(backup.stars.length, 'star')} and ${count(backup.groups.length, 'group')}.`;
+  for (const button of document.querySelectorAll('[data-restore]')) {
+    button.onclick = () => { $('restore').close(); restore(backup, button.dataset.restore === 'replace'); };
+  }
+  $('restore').showModal();
+}
+$('save-file').addEventListener('click', () => {
+  const link = el('a');
+  link.href = URL.createObjectURL(new Blob([backupText()], { type: 'application/json' }));
+  link.download = `multiview-backup-${new Date().toLocaleDateString('sv')}.json`;
+  link.click();
+  setTimeout(() => URL.revokeObjectURL(link.href), 10000);
+  $('share').close();
+  toast('Backup saved to your downloads');
+});
+$('open-file').addEventListener('click', () => $('backup-file').click());
+$('backup-file').addEventListener('change', async (e) => {
+  const file = e.target.files[0];
+  e.target.value = '';
+  if (!file) return;
+  $('share').close();
+  offerRestore(file.size < 2e6 && readBackup(await file.text().catch(() => '')) || 'bad');
+});
 
 // Shared links: #watch=a,b opens those streams, #list=a,b adds channels.
 function parseShared(text) {
@@ -1676,6 +1876,11 @@ function openShared({ kind, names }) {
   toast(text, lost ? () => undo(names) : null);
 }
 function openLink() {
+  const backup = parseSetup(location.hash);
+  if (backup) {
+    history.replaceState(null, '', location.pathname + location.search);
+    return offerRestore(backup);
+  }
   const link = parseShared(location.hash);
   if (!link) return;
   history.replaceState(null, '', location.pathname + location.search);
@@ -1694,7 +1899,9 @@ document.addEventListener('keydown', (e) => {
     setVolume(now + sign * (now < 0.1 || (now <= 0.101 && sign < 0) ? 0.02 : 0.1));
   };
   const nth = state.active[e.key - 1];
-  const run = nth && /^[1-9]$/.test(e.key) ? () => selectWindow(nth) : {
+  // With Shift the key is a symbol that depends on the keyboard, so go by its position.
+  const large = e.shiftKey && !nth && state.active.length > 1 && state.active[e.code.match(/^Digit([1-9])$/)?.[1] - 1];
+  const run = large ? () => toggleBig(large) : nth && /^[1-9]$/.test(e.key) ? () => selectWindow(nth) : {
     m: toggleMute, s: () => { if (state.active.length) $('open-sound').click(); }, ' ': () => setPaused(!paused), f: toggleFull, l: side('channels'), c: side('chat'),
     g: () => setBigCount((state.bigCount + 1) % 3),
     '-': step(-1), '+': step(1), '=': step(1),
@@ -1728,3 +1935,4 @@ render();
 pollAll();
 state.channels.forEach(loadAvatar);
 openLink();
+wake();
