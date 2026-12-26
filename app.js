@@ -884,8 +884,9 @@ function renderSides() {
     $(side).style.setProperty('--w', state.sizes[side] ? state.sizes[side] + 'px' : '');
   }
   const second = state.sizes.chat2 || 0.5;
-  $('chat-body').style.flexGrow = 1 - second;
-  $('chat2').style.flexGrow = second;
+  // Shares that add up to less than 1 would leave a gap, as when only one chat is open.
+  $('chat-body').style.flexGrow = (1 - second) * 100;
+  $('chat2').style.flexGrow = second * 100;
   $('reset-sizes').hidden = !Object.keys(state.sizes).length;
   $('app').dataset.tab = state.tab;
   $('app').classList.toggle('chat-left', state.chatLeft);
@@ -1253,7 +1254,8 @@ function sizeStage() {
   const tileW = (innerWidth - GAP * (cols + 1)) / cols;
   const need = rowCount * (tileW * 9 / 16 + BAR + GAP) + GAP;
   const dock = $('dock').offsetHeight;
-  const most = innerHeight * 0.66 - dock;
+  // Leave the panel enough room to read and write in chat.
+  const most = Math.max(innerHeight * 0.4, Math.min(innerHeight * 0.66, innerHeight - 290)) - dock;
   stage.style.height = Math.round(bigNames().length ? most : Math.min(need, most)) + dock + 'px';
 }
 addEventListener('resize', () => { updateCinema(); sizeStage(); layout(); });
